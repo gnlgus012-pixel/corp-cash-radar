@@ -373,6 +373,8 @@ tbody tr.click:hover{background:var(--surface-2)}
 .mp-li-pt.hot b{color:#d6336c}
 .mp-pop details summary{cursor:pointer;color:var(--accent);font-size:12.5px}
 .lead{margin:-2px 0 6px;font-size:15px;color:var(--ink);font-weight:500}
+.dlbtn{border:1px solid var(--line);background:var(--surface);color:var(--ink-2);border-radius:8px;padding:4px 10px;font-size:12.5px;cursor:pointer;white-space:nowrap;margin-left:6px}
+.dlbtn:hover{border-color:var(--accent);color:var(--accent)}
 </style>
 </head>
 <body>
@@ -503,7 +505,7 @@ tbody tr.click:hover{background:var(--surface-2)}
       <input type="text" id="f-q" placeholder="법인명·보고서명">
       <label>정렬 <select id="f-sort"><option value="date">공시일</option><option value="amount">금액</option><option value="sched">일정(납입·지급일)</option><option value="score">점수</option><option value="name">법인명</option><option value="cat">유형</option></select></label>
       <button class="dirbtn" id="f-dir" title="오름차순/내림차순 전환">↓ 내림차순</button>
-      <span class="count" id="ev-count"></span>
+      <span class="count" id="ev-count"></span><button class="dlbtn" data-dl="flow" title="지금 화면의 조건·정렬 그대로 전체 행을 엑셀(CSV)로">⬇ 엑셀</button>
     </div>
     <div class="tw"><table id="evTable"></table></div>
   </section>
@@ -527,7 +529,7 @@ tbody tr.click:hover{background:var(--surface-2)}
       <input type="text" id="ow-q" placeholder="법인명·이름">
       <label>정렬 <select id="ow-sort"><option value="date">공시일</option><option value="cat">유형</option><option value="name">법인명</option><option value="person">대주주</option><option value="shares">주식수</option><option value="amount">금액</option><option value="when">자금 일자</option></select></label>
       <button class="dirbtn" id="ow-dir" title="오름차순/내림차순 전환">↓ 내림차순</button>
-      <span class="count" id="ow-count"></span>
+      <span class="count" id="ow-count"></span><button class="dlbtn" data-dl="owner" title="지금 화면의 조건·정렬 그대로 전체 행을 엑셀(CSV)로">⬇ 엑셀</button>
     </div>
     <div class="tw"><table id="owTable"></table></div>
     <p class="meta" id="ow-foot" style="margin-top:8px"></p>
@@ -551,7 +553,7 @@ tbody tr.click:hover{background:var(--surface-2)}
       <select id="lk-mkt"><option value="">모든 시장</option><option value="Y">유가</option><option value="K">코스닥</option><option value="N">코넥스</option><option value="E">비상장·상장 전</option></select>
       <select id="lk-uw" title="상장 당시 대표주관사 (IPO 증권신고서 인수인 정보)"><option value="">모든 주관사</option><option value="KIS">한국투자증권 주관</option><option value="OTHER">타사 주관</option></select>
       <input type="text" id="lk-q" placeholder="법인명·이름">
-      <span class="count" id="lk-count"></span>
+      <span class="count" id="lk-count"></span><button class="dlbtn" data-dl="lock" title="지금 화면의 조건·정렬 그대로 전체 행을 엑셀(CSV)로">⬇ 엑셀</button>
     </div>
     <div class="tw"><table id="lkTable"></table></div>
     <p class="meta" id="lk-foot" style="margin-top:8px"></p>
@@ -573,7 +575,7 @@ tbody tr.click:hover{background:var(--surface-2)}
       <select id="pl-min"><option value="0">모든 금액</option><option value="100000000">1억 이상</option><option value="1000000000" selected>10억 이상</option><option value="10000000000">100억 이상</option></select>
       <select id="pl-mkt"><option value="">모든 시장</option><option value="Y">유가</option><option value="K">코스닥</option><option value="N">코넥스</option></select>
       <input type="text" id="pl-q" placeholder="법인명·이름·담보권자">
-      <span class="count" id="pl-count"></span>
+      <span class="count" id="pl-count"></span><button class="dlbtn" data-dl="pledge" title="지금 화면의 조건·정렬 그대로 전체 행을 엑셀(CSV)로">⬇ 엑셀</button>
     </div>
     <div class="tw"><table id="plTable"></table></div>
     <p class="meta" id="pl-foot" style="margin-top:8px"></p>
@@ -606,7 +608,7 @@ tbody tr.click:hover{background:var(--surface-2)}
       <select id="cal-min"><option value="0">모든 금액</option><option value="1000000000" selected>10억 이상</option><option value="10000000000">100억 이상</option><option value="50000000000">500억 이상</option></select>
       <select id="cal-mkt"><option value="">모든 시장</option><option value="Y">유가</option><option value="K">코스닥</option><option value="N">코넥스</option><option value="E">비상장·상장 전</option></select>
       <input type="text" id="cal-q" placeholder="법인명">
-      <span class="count" id="cal-count"></span>
+      <span class="count" id="cal-count"></span><button class="dlbtn" data-dl="cal" title="지금 화면의 조건·정렬 그대로 전체 행을 엑셀(CSV)로">⬇ 엑셀</button>
     </div>
     <div class="tw"><table id="calTable"></table></div>
     <p class="meta" id="cal-foot" style="margin-top:8px"></p>
@@ -625,7 +627,7 @@ tbody tr.click:hover{background:var(--surface-2)}
       <label><input type="checkbox" id="s-fin"> 재무 확보 법인만</label>
       <label id="s-watch-l" hidden><input type="checkbox" id="s-watch"> 관심법인만</label>
       <input type="text" id="s-q" placeholder="법인명">
-      <span class="count" id="sc-count"></span>
+      <span class="count" id="sc-count"></span><button class="dlbtn" data-dl="screen" title="지금 화면의 조건·정렬 그대로 전체 행을 엑셀(CSV)로">⬇ 엑셀</button>
     </div>
     <div class="legend-why">수치가 없거나 믿기 어려운 경우 표시 (마우스를 올리면 설명):
       <span><span class="why">금융업 · 미산출</span> 은행·증권·보험 등</span>
@@ -656,7 +658,7 @@ tbody tr.click:hover{background:var(--surface-2)}
       <br>점 색: <span class="mp-watch-lg" hidden><span class="mp-dot" style="background:#7c3aed"></span>관심법인 &nbsp; </span><span class="mp-dot" style="background:#e8590c"></span>대주주 이슈 &nbsp; <span class="mp-dot" style="background:#1f6feb"></span>여유자금 60점↑ &nbsp; <span class="mp-dot" style="background:#8a94a6"></span>기타<br>테두리 = DART 본점이 아닌 다른 사업장 (카카오 장소 검색): <span class="mp-dot" style="background:#8a94a6;box-shadow:0 0 0 2px #6b3fd4"></span>사무소 &nbsp; <span class="mp-dot" style="background:#8a94a6;box-shadow:0 0 0 2px #0e9f6e"></span>연구소 &nbsp; <span class="mp-dot" style="background:#8a94a6;box-shadow:0 0 0 2px #8a5a00"></span>공장·사업장 · 흐린 점 = 위치 대략 · 지도를 옮기거나 확대·축소하면 그 화면 안 법인으로 바뀝니다 · 지도를 누르면 그곳이 거리 기준점</div>
     <div class="mp-wrap">
       <div id="mp-map" class="card"><div class="meta" style="padding:20px">지도를 불러오는 중…</div></div>
-      <div class="mp-side card"><div class="mp-head"><b id="mp-place">여의도</b> <span class="meta" id="mp-count"></span></div><div id="mp-list"></div></div>
+      <div class="mp-side card"><div class="mp-head"><b id="mp-place">여의도</b> <span class="meta" id="mp-count"></span> <button class="dlbtn" data-dl="map" title="지금 지도 화면 안 법인 목록을 엑셀(CSV)로">⬇ 엑셀</button></div><div id="mp-list"></div></div>
     </div>
     <p class="meta" id="mp-hint" style="margin-top:8px;color:var(--accent)"></p>
     <p class="meta" id="mp-tilemsg" style="margin-top:4px;color:#d6336c"></p>
@@ -1074,6 +1076,32 @@ function kpiGo(go) {
     renderScreen(); showTab("screen");
   }
 }
+/* ── 목록 다운로드 (엑셀에서 바로 열리는 CSV, 지금 화면의 필터·정렬 그대로 전체 행) ── */
+const EXP = {};
+const CLS_L = {Y: "유가", K: "코스닥", N: "코넥스", E: "비상장"};
+const xEok = v => v == null || v === "" || isNaN(v) ? "" : Math.round(v / 1e7) / 10;          // 원 → 억원 (소수 1자리)
+const xD = v => !v ? "" : /^\d{8}$/.test(v) ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6)}` : String(v);
+const xCode = v => v ? `="${v}"` : "";                                                           // 종목코드 앞자리 0 유지
+const xUrl = rn => rn ? `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${rn}` : "";
+function csvCell(v) {
+  if (v == null) return "";
+  const t = String(v);
+  if (t.startsWith('="')) return t;
+  return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+}
+function downloadList(key) {
+  const x = EXP[key];
+  if (!x || !x.rows.length) { alert("내려받을 행이 없습니다."); return; }
+  const lines = [x.cols.map(c => csvCell(c[0])).join(",")].concat(x.rows.map(r => x.cols.map(c => { try { return csvCell(c[1](r)); } catch (e) { return ""; } }).join(",")));
+  const d = new Date(), ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  const blob = new Blob(["﻿" + lines.join("\r\n")], {type: "text/csv;charset=utf-8"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = `법인WM레이더_${x.name}_${ymd}.csv`;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  try { if (window.gtag) gtag("event", "download_list", {list: key, rows: x.rows.length}); } catch (e) {}
+}
+document.addEventListener("click", e => { const b = e.target.closest("[data-dl]"); if (b) { e.preventDefault(); downloadList(b.dataset.dl); } });
+
 function renderBrief() {
   const d7 = daysAgo(7), d14 = daysAgo(14);
   const e7 = D.events.filter(e => e.date >= d7);
@@ -1245,6 +1273,10 @@ function renderFlow() {
   $$("#catTable tr[data-cat]").forEach(tr => tr.onclick = () => { $("#f-cat").value = tr.dataset.cat; st.ev.cat = tr.dataset.cat; renderFlow(); });
 
   const LIMIT = 400;
+  EXP.flow = {name: "자금공시", rows, cols: [["공시일", e => xD(e.date)], ["구분", e => e.type], ["유형", e => e.category], ["법인", e => e.corp_name], ["종목코드", e => xCode(e.stock_code)],
+    ["시장", e => CLS_L[e.corp_cls] || e.corp_cls], ["여유자금 점수", e => CO_BY_CODE[e.corp_code]?.score?.toFixed(0) ?? ""], ["금액(억원)", e => xEok(e.detail?.amount)], ["금액 항목", e => e.detail?.amount_label || ""],
+    ["주요 일정", e => (e.detail?.dates || []).map(([k, v]) => `${k} ${v}`).join(" / ")], ["자금 용도", e => (e.detail?.uses || []).map(u => Array.isArray(u) ? `${u[0]} ${xEok(u[1])}억` : u).join(" / ")],
+    ["과거공시 정정", e => e.detail?.old ? "Y" : ""], ["공시명", e => e.report_nm], ["DART 원문", e => xUrl(e.rcept_no)]]};
   $("#ev-count").textContent = `${rows.length.toLocaleString()}건${rows.length > LIMIT ? ` (상위 ${LIMIT}건 표시)` : ""}`;
   const th = (k, cls = "") => `<th class="sort ${cls} ${f.sort === k ? (f.dir > 0 ? "asc" : "desc") : ""}" data-k="${k}">${EV_COLS[k].l}</th>`;
   const sch = f.basis === "sched";
@@ -1374,6 +1406,9 @@ function renderOwner() {
   $("#ow-dir").textContent = o.dir > 0 ? "↑ 오름차순" : "↓ 내림차순";
   const th = (k, cls = "") => `<th class="sort ${cls} ${o.sort === k ? (o.dir > 0 ? "asc" : "desc") : ""}" data-k="${k}"${OW_COLS[k].tip ? ` title="${esc(OW_COLS[k].tip)}"` : ""}>${OW_COLS[k].l}</th>`;
   const LIMIT = 400;
+  EXP.owner = {name: "대주주_지분매각증여", rows, cols: [["공시일", i => xD(i.date)], ["유형", i => i.cat], ["법인", i => i.corp_name], ["종목코드", i => xCode(i.stock_code)], ["시장", i => CLS_L[i.corp_cls] || ""],
+    ["대주주", i => i.person], ["관계", i => i.relation], ["주식수", i => i.shares ?? ""], ["금액(억원)", i => xEok(i.amount)], ["금액 추정", i => i.est ? "추정" : ""],
+    ["발생·예정일", i => xD(i.event_date)], ["방식", i => i.how || ""], ["비고", i => i.note || ""], ["DART 원문", i => xUrl(i.rcept_no)]]};
   $("#ow-count").textContent = `${rows.length.toLocaleString()}건${rows.length > LIMIT ? ` (상위 ${LIMIT}건 표시)` : ""}`;
   $("#owTable").innerHTML = `<thead><tr>${th("date")}${th("cat")}${th("name")}${th("person")}${th("shares", "num")}${th("amount", "num")}${th("when")}<th>내용</th></tr></thead><tbody>${
     rows.slice(0, LIMIT).map(i => {
@@ -1482,6 +1517,8 @@ function renderLock() {
     return (typeof va === "string" ? va.localeCompare(vb, "ko") : va - vb) * o.dir || (y.amount || 0) - (x.amount || 0); });
   const th = (k, cls = "") => `<th class="sort ${cls} ${o.sort === k ? (o.dir > 0 ? "asc" : "desc") : ""}" data-k="${k}">${LK_COLS[k].l}</th>`;
   const LIMIT = 400;
+  EXP.lock = {name: "대주주_락업해제", rows, cols: [["해제일", i => xD(i.date)], ["법인", i => i.corp_name], ["종목코드", i => xCode(i.stock_code)], ["시장", i => CLS_L[i.corp_cls] || ""],
+    ["대주주", i => i.person], ["관계", i => i.relation], ["주식수", i => i.shares ?? ""], ["평가액(억원)", i => xEok(i.amount)], ["의무보유 기간", i => i.period || ""], ["출처", i => i.src || ""], ["DART 원문", i => xUrl(i.rcept_no)]]};
   $("#lk-count").textContent = `${rows.length.toLocaleString()}명 · ${eok(rows.reduce((s2, i) => s2 + (i.amount || 0), 0))}`;
   $("#lkTable").innerHTML = `<thead><tr>${th("date")}${th("name")}${th("person")}${th("shares", "num")}${th("amount", "num")}${th("period")}${th("src")}<th>원문</th></tr></thead><tbody>${
     rows.slice(0, LIMIT).map(i => `<tr class="${CO_BY_CODE[i.corp_code] ? "click" : ""}" data-co="${esc(i.corp_code)}">
@@ -1566,6 +1603,10 @@ function renderPledge() {
     return (typeof va === "string" ? va.localeCompare(vb, "ko") : va - vb) * o.dir || (y.value || 0) - (x.value || 0); });
   const th = (k, cls = "") => `<th class="sort ${cls} ${o.sort === k ? (o.dir > 0 ? "asc" : "desc") : ""}" data-k="${k}">${PL_COLS[k].l}</th>`;
   const LIMIT = 400;
+  EXP.pledge = {name: "대주주_주식담보", rows: groups.flatMap(g => g.items), cols: [["법인", i => i.corp_name], ["종목코드", i => xCode(i.stock_code)], ["시장", i => CLS_L[i.corp_cls] || ""],
+    ["제공자", i => i.person], ["관계", i => i.rel || ""], ["구분", i => i.is_person ? "개인" : "법인"], ["담보권자", i => i.lender], ["담보권자 종류", i => i.lender_kind || ""], ["계약 종류", i => i.ctype || ""],
+    ["주식수", i => i.shares ?? ""], ["평가액(억원)", i => xEok(i.value)], ["대출금액(억원)", i => xEok(i.loan)], ["설정금액(억원)", i => xEok(i.amount_set)],
+    ["체결일", i => xD(i.signed)], ["만기", i => xD(i.end)], ["출처", i => i.src + (i.src2 ? " + 최대주주변경" : "")], ["공시일", i => xD(i.date)], ["DART 원문", i => xUrl(i.rcept_no)]]};
   $("#pl-count").textContent = `${groups.length.toLocaleString()}명 · ${eok(groups.reduce((s2, g) => s2 + (g.value || 0), 0))}`;
   const lenders = g => [...new Set(g.items.map(i => i.lender).filter(Boolean))];
   const detail = g => `<tr class="pl-det"><td colspan="8"><div class="sub-w"><table class="sub-t"><colgroup><col style="width:18%"><col style="width:14%"><col style="width:11%"><col style="width:9%"><col style="width:21%"><col style="width:10%"><col style="width:17%"></colgroup><thead><tr><th>담보권자</th><th>계약 종류</th><th class="num">주식수</th><th class="num">평가액</th><th>만기 · 계약기간</th><th>체결(변경)일</th><th>출처 · 원문</th></tr></thead><tbody>${
@@ -1657,6 +1698,7 @@ function renderCal() {
     return (typeof va === "string" ? va.localeCompare(vb, "ko") : va - vb) * o.dir; });
   const th = k => `<th class="sort ${k === "amount" ? "num" : ""} ${o.sort === k ? (o.dir > 0 ? "asc" : "desc") : ""}" data-k="${k}">${CAL_COLS[k].l}</th>`;
   const LIMIT = 400;
+  EXP.cal = {name: "만기일정", rows, cols: [["날짜", i => xD(i.date)], ["구분", i => i.kind], ["법인", i => i.corp_name], ["시장", i => CLS_L[i.corp_cls] || ""], ["내용", i => i.label || ""], ["금액(억원)", i => xEok(i.amount)], ["DART 원문", i => xUrl(i.rcept_no)]]};
   $("#cal-count").textContent = `${rows.length.toLocaleString()}건 · ${eok(rows.reduce((s2, i) => s2 + (i.amount || 0), 0))}`;
   $("#calTable").innerHTML = `<thead><tr>${th("date")}${th("kind")}${th("name")}${th("label")}${th("amount")}<th>원문</th></tr></thead><tbody>${
     rows.slice(0, LIMIT).map(i => `<tr class="${CO_BY_CODE[i.corp_code] ? "click" : ""}" data-co="${esc(i.corp_code)}">
@@ -1736,6 +1778,10 @@ function renderScreen() {
   if (s.fin) on.push("재무 확보만");
   if (s.watch) on.push("관심법인만");
   if (q) on.push(`'${s.q}' 검색`);
+  EXP.screen = {name: "법인스크리너", rows, cols: [["법인", c => c.name], ["종목코드", c => xCode(c.stock_code)], ["시장", c => c.market_label], ["여유자금 점수", c => c.score?.toFixed(1)], ["자금 성격", c => SEG_LABEL[c.segment] || c.segment],
+    ["금융업", c => c.financial ? "Y" : ""], ["현금성자산(억원)", c => c.financial ? "" : xEok(c.metrics?.cash_total)], ["순현금(억원, 참고)", c => c.financial ? "" : xEok(rawNet(c))],
+    ["현금/자산(%)", c => c.financial || c.metrics?.cash_ratio == null ? "" : (c.metrics.cash_ratio * 100).toFixed(1)], ["현금 증감(%)", c => c.financial || c.metrics?.cash_growth == null ? "" : (c.metrics.cash_growth * 100).toFixed(1)],
+    ["재무 기준", c => c.fin ? `${c.fin.period} ${c.fin.fs || ""}` : ""], ["대표", c => c.info?.ceo || ""], ["전화", c => c.info?.phone || ""], ["본점 주소", c => c.info?.addr || ""]]};
   $("#sc-count").innerHTML = `${rows.length.toLocaleString()}개사${on.length ? ` · <span style="color:#d6336c">조건: ${esc(on.join(", "))}</span> <a href="#" id="sc-reset">모두 해제</a>` : ""}`;
   const rs = $("#sc-reset");
   if (rs) rs.onclick = e => {
@@ -2199,6 +2245,9 @@ function mpRender() {
   const near = vis.filter(mpPass).map(o => ({o, d: KM(MP.center, [o.p.lat, o.p.lng])}))
     .sort((a, b) => (b.o.k === MP.pinned) - (a.o.k === MP.pinned) || b.o.rank - a.o.rank || a.d - b.d);
   const gc = {A: 0, B: 0, C: 0}; near.forEach(x => gc[x.o.grade]++);
+  EXP.map = {name: `섭외지도_${MP.place}`, rows: near, cols: [["등급", x => x.o.grade], ["법인", x => x.o.p.n], ["위치 종류", x => x.o.off ? siteT(x.o.off).l : "DART 본점"], ["장소명", x => x.o.off?.pn || ""],
+    ["주소", x => x.o.p.a], ["DART 본점", x => x.o.off ? x.o.home.a : ""], [`${MP.place} 기준 거리(m)`, x => Math.round(x.d)], ["여유자금 점수", x => x.o.score?.toFixed(0) ?? ""],
+    ["섭외 포인트", x => mpPoints(x.o).map(p => `[${p.k}] ${p.fact} → ${p.act}`).join(" / ")], ["대표", x => x.o.co?.info?.ceo || ""], ["전화", x => x.o.co?.info?.phone || ""]]};
   $("#mp-place").textContent = MP.place;
   if (MP.hold) { MP.hold = false; } else {   // 목록에서 법인을 눌러 지도가 움직인 경우엔 목록을 그대로 둔다
   $("#mp-count").textContent = `지도 화면 안 ${near.length.toLocaleString()}개사 (A ${gc.A} · B ${gc.B}${gc.C ? " · C " + gc.C : ""})${MP.f ? ` · 전체 ${vis.length.toLocaleString()}개사 중` : ""}`;
