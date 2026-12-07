@@ -14,7 +14,7 @@ if os.environ.get("FP_RAW"):
     for cc in os.environ["FP_CORPS"].split(","):
         j = C.dart_get("fnlttSinglAcntAll.json", corp_code=cc, bsns_year="2026", reprt_code="11014", fs_div="CFS")
         for r in j.get("list") or []:
-            if r.get("sj_div") == "BS" and (r.get("thstrm_amount") or "").replace("-", "")[:5] in ("20672", "20671", "20673"):
+            if r.get("sj_div") == "BS" and ("Deposit" in (r.get("account_id") or "") or "금융" in (r.get("account_nm") or "") or "예금" in (r.get("account_nm") or "")):
                 print("   RAW", r.get("account_id"), r.get("account_nm"), r.get("thstrm_amount"))
     sys.exit(0)
 for cc in os.environ["FP_CORPS"].split(","):
