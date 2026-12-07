@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       corps: {required: true}
+      raw: {required: false, default: ""}
 permissions:
   contents: read
 jobs:
@@ -17,4 +18,5 @@ jobs:
       - env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           FP_CORPS: ${{ inputs.corps }}
+          FP_RAW: ${{ inputs.raw }}
         run: python scripts/fin_probe.py
