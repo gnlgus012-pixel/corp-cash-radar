@@ -452,13 +452,29 @@ def build_universe(events: list[dict], corp_map: dict, watch: dict) -> dict:
     return u
 
 
+# 차입금·사채: DART 표준계정코드 우선, 없으면 계정명. 1년 내 상환분(유동성장기부채)·합산 계정('차입금 및 사채')까지 포함
+BORROW_ID = re.compile(r"Borrowings|BondsIssued|LoansReceived|CommercialPaper", re.I)
+BORROW_ID_EX = re.compile(r"Interest|Discount|Premium|Lease|Derivative|Proceeds|Repayment|Issuance|Payable", re.I)
+BORROW_NM = re.compile(r"차입금|사채|유동성장기부채|차입부채|기업어음")
+BORROW_NM_EX = ("할인", "상환", "전환권", "이자", "미지급", "발행차금", "충당", "리스", "할증", "비용", "신주인수권")
+# 조선사(HD현대 계열 등)는 차입금·사채를 '단기금융부채/장기금융부채'로 적음 — 차입금 계정이 하나도 없을 때만 대신 사용
+BORROW_ALT_NM = ("단기금융부채", "장기금융부채", "유동금융부채", "비유동금융부채")
+
+
+def _is_borrow(aid: str, nm: str) -> bool:
+    if any(x in nm for x in BORROW_NM_EX) or nm.startswith("기타금융"):
+        return False
+    if aid and aid.startswith(("ifrs-full_", "dart_")) and BORROW_ID.search(aid) and not BORROW_ID_EX.search(aid):
+        return True
+    return bool(BORROW_NM.search(nm))
+
+
 def parse_financials(rows: list[dict]) -> dict:
     """전체 재무제표 행 → 필요한 계정만 추출 (원 단위)"""
-    f = {"cash": None, "cash_prev": None, "st_fin": None, "assets": None, "liabilities": None,
+    f = {"cash": None, "cash_prev": None, "st_fin": None, "assets": None, "liabilities": None, "equity": None,
          "borrowings": None, "ocf": None, "revenue": None}
-    borrow_total = 0
-    borrow_found = False
-    borrow_excl = ("할인", "상환", "전환권", "이자", "미지급", "발행차금", "충당")
+    borrow_items, alt_items = [], []
+    other_fin = lease = None
     alt = None          # 금융회사: 현금및예치금
     financial = False   # 은행·증권·보험·카드·캐피탈·금융지주 (영업상 예수·대출·보험 부채 보유)
     fin_markers = ("예수부채", "고객예탁금", "대출채권", "보험계약부채", "보험계약마진", "책임준비금", "투자계약부채")
@@ -472,20 +488,28 @@ def parse_financials(rows: list[dict]) -> dict:
                 f["cash"] = cur
                 f["cash_prev"] = to_int(r.get("frmtrm_amount"))
             elif alt is None and re.match(r"현금", re.sub(r"^[ⅠⅡⅢⅣIVX0-9.\-]+", "", nm)) and ("예치금" in nm or nm.endswith("현금및예금")):
-                # '현금및예치금', 'Ⅰ.현금및예치금', '현금및상각후원가측정예치금' 등
                 alt = (cur, to_int(r.get("frmtrm_amount")))
-            elif f["st_fin"] is None and nm in ("단기금융상품", "단기금융자산"):
+            elif f["st_fin"] is None and (aid == "ifrs-full_ShorttermDepositsNotClassifiedAsCashEquivalents"
+                                          or nm in ("단기금융상품", "단기금융자산", "단기예금")):
                 f["st_fin"] = cur
             elif f["assets"] is None and (aid == "ifrs-full_Assets" or nm == "자산총계"):
                 f["assets"] = cur
             elif f["liabilities"] is None and (aid == "ifrs-full_Liabilities" or nm == "부채총계"):
                 f["liabilities"] = cur
+            elif f["equity"] is None and (aid == "ifrs-full_Equity" or nm == "자본총계"):
+                f["equity"] = cur
             elif any(k in nm for k in fin_markers):
                 financial = True
-            elif ("차입금" in nm or "사채" in nm) and not any(x in nm for x in borrow_excl):
+            elif "리스부채" in nm:
+                lease = (lease or 0) + (cur or 0)
+            elif other_fin is None and "기타" in nm and "금융자산" in nm and "비유동" not in nm and "장기" not in nm:
+                other_fin = cur          # 단기금융상품을 묶어 적는 회사(POSCO홀딩스 등) — 대여금·파생 섞여 합산하지 않고 표시만
+            elif _is_borrow(aid, nm):
                 if cur is not None:
-                    borrow_total += cur
-                    borrow_found = True
+                    borrow_items.append([r.get("account_nm", "").strip(), cur])
+            elif nm in BORROW_ALT_NM:
+                if cur is not None:
+                    alt_items.append([r.get("account_nm", "").strip(), cur])
         elif sj == "CF":
             if f["ocf"] is None and (aid == "ifrs-full_CashFlowsFromUsedInOperatingActivities"
                                      or ("영업활동" in nm and "현금흐름" in nm)):
@@ -493,7 +517,15 @@ def parse_financials(rows: list[dict]) -> dict:
         elif sj in ("IS", "CIS"):
             if f["revenue"] is None and (aid == "ifrs-full_Revenue" or nm in ("매출액", "수익(매출액)", "영업수익")):
                 f["revenue"] = to_int(r.get("thstrm_add_amount")) or cur
-    f["borrowings"] = borrow_total if borrow_found else 0
+    if not borrow_items and alt_items:
+        borrow_items = alt_items
+        f["borrow_alt"] = True
+    f["borrowings"] = sum(v for _, v in borrow_items)
+    f["borrow_items"] = borrow_items
+    if other_fin:
+        f["other_fin"] = other_fin
+    if lease:
+        f["lease"] = lease
     if f["cash"] is None and not alt:  # 진단용: 현금 계정 후보 이름 기록
         f["cash_candidates"] = sorted({r.get("account_nm", "") for r in rows
                                        if r.get("sj_div") == "BS" and "현금" in r.get("account_nm", "")})[:8]
@@ -509,7 +541,7 @@ def parse_financials(rows: list[dict]) -> dict:
     return f
 
 
-FIN_VER = "fin7"  # 2026-10-22 별도 기준 시험 적용 후 연결 기준으로 원복 → 전체 재수집
+FIN_VER = "fin8"  # 2026-12-07 차입금 계정 확대(유동성장기부채·조선사 금융부채)·별도 기준 순현금 추가 → 전체 재수집
 FIN_INDUSTRY = ("641", "649", "651", "652", "653", "661", "662")  # 은행·여신·보험·증권 등 (지주회사 64992는 계정으로 판별)
 
 
@@ -533,6 +565,19 @@ def fetch_latest_fin(corp_code: str) -> dict | None:
                     continue
                 f["period"] = f"{year} {REPORT_LABEL[code]}"
                 f["fs"] = "연결" if fs == "CFS" else "별도"
+                if fs == "CFS":
+                    # 별도(회사 단독) 기준도 함께 — 금융 자회사 차입이 섞이는 연결(현대차 등)과 비교용
+                    try:
+                        jo = dart_get("fnlttSinglAcntAll.json", corp_code=corp_code, bsns_year=str(year),
+                                      reprt_code=code, fs_div="OFS")
+                        if jo.get("status") == "000" and jo.get("list"):
+                            o = parse_financials(jo["list"])
+                            f["sep"] = {k: o.get(k) for k in ("cash", "st_fin", "borrowings", "borrow_items", "borrow_alt",
+                                                               "assets", "liabilities", "equity", "other_fin", "lease")}
+                    except OutOfTime:
+                        raise
+                    except Exception:  # noqa: BLE001
+                        pass
                 return f
     return None
 
@@ -1188,6 +1233,9 @@ def data_flags(f: dict, m: dict | None, ref_assets: int | None) -> list[dict]:
     if b > li * 1.01:
         fl.append({"code": "borrow_gt_liab", "level": "warn",
                    "msg": f"차입금·사채({eok(b)})가 부채총계({eok(li)})보다 큼 — 계정 중복 합산 가능, 순현금 과소"})
+    if f.get("borrow_alt"):
+        fl.append({"code": "borrow_alt", "level": "warn",
+                   "msg": "차입금 계정 대신 '단기·장기금융부채'를 차입금으로 사용 (조선사 등 표기) — 차입 외 금융부채가 섞였을 수 있음"})
     if b == 0 and li / a >= 0.5:
         fl.append({"code": "borrow_zero", "level": "warn",
                    "msg": f"부채비율이 높은데(부채/자산 {li / a:.0%}) 차입금 0 — 계정명 미인식 가능, 순현금 과대"})
@@ -1238,7 +1286,9 @@ def score_companies(universe: dict, fins: dict, events: list[dict], ref: dict | 
         ratio = cash / f["assets"] if f["assets"] else None
         growth = ((f["cash"] - f["cash_prev"]) / f["cash_prev"]
                   if f["cash"] is not None and f["cash_prev"] else None)
-        metrics[cc] = {"cash_total": cash, "net_cash": net, "cash_ratio": ratio, "cash_growth": growth}
+        sp = f.get("sep") or {}
+        net_sep = ((sp.get("cash") or 0) + (sp.get("st_fin") or 0) - (sp.get("borrowings") or 0)) if sp.get("cash") is not None else None
+        metrics[cc] = {"cash_total": cash, "net_cash": net, "cash_ratio": ratio, "cash_growth": growth, "net_cash_sep": net_sep}
     flags = {cc: data_flags(fins.get(cc), metrics.get(cc), (ref or {}).get(cc)) for cc in universe}
     for cc, fl in flags.items():
         if any(x["level"] == "error" for x in fl) and metrics.get(cc):
