@@ -204,9 +204,11 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
     for (end, cn, person, lender), g in sorted(grp.items(), key=lambda x: (x[0][0], -x[1]["val"])):
         if g["val"] < PLEDGE_MIN:
             continue   # 담보 평가액 30억 이상만
-        ps = [("담보권자", lender[:20])] + ([("대출", eok(g["loan"]))] if g["loan"] else []) + ([("계약", f"{g['n']}건")] if g["n"] > 1 else [])
-        pl_rows.append(item(cn, person or "대주주", eok(g["val"]), f"만기 {md(end)}", dday(end, today), ps, dart(g["rn"]),
-                            ["한투 담보"] if g["kis"] else ["타사 담보"], day=end) | {"_amt": g["val"]})
+        ps = ([("담보권자", lender[:20]), ("대출금액", eok(g["loan"]) if g["loan"] else "공시에 없음"), ("담보주식금액", eok(g["val"]))]
+              + ([("계약", f"{g['n']}건")] if g["n"] > 1 else []))
+        big_no, big_lb = (eok(g["loan"]), "대출") if g["loan"] else (eok(g["val"]), "담보주식")
+        pl_rows.append(item(cn, person or "대주주", big_no, f"만기 {md(end)}", dday(end, today), ps, dart(g["rn"]),
+                            ["한투 담보"] if g["kis"] else ["타사 담보"], day=end) | {"_amt": g["val"], "amt_label": big_lb})
 
     def top(rows, by_day=True):
         """금액 큰 순 TOP_N 만 남기고, 일정 섹션은 날짜순으로 다시 정렬"""
@@ -220,7 +222,7 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
         ("pay", "2주 안에 자금 들어오는 법인", f"유입 100억 이상 · 납입일 기준 · {tail} · NEW는 지난 1주 새 공시", *top(pay_rows)),
         ("new", "지난 1주 새로 나온 큰 공시", f"유입 100억 이상 · 위 목록에 없는 법인 · {tail}", *top(new_rows, False)),
         ("lock", "2주 안에 락업 해제", f"법인별 해제 평가액 합계 100억 이상 · 최근 종가 기준 · {tail}", *top(lock_rows)),
-        ("pledge", "2주 안에 주식담보 만기", f"대주주 개인 · 타사 담보(대환 후보) 중심 + 한투 담보 · 평가액 30억 이상 · {tail}", *top(pl_rows)),
+        ("pledge", "2주 안에 주식담보 만기", f"대주주 개인 · 타사 담보(대환 후보) 중심 + 한투 담보 · 담보주식금액 30억 이상(최근 종가 기준) · {tail}", *top(pl_rows)),
     ]
     return secs, new_keys
 
@@ -279,7 +281,7 @@ def render(secs: list, today: date) -> tuple[str, str]:
                     f'style="border-bottom:1px solid {LINE}"><tr>'
                     f'<td style="padding:11px 0;font-size:14.5px;font-weight:700;color:{INK}">{e(r["corp"])}'
                     f'<span style="font-size:12px;font-weight:400;color:{SUB};margin-left:6px">{e(r["cat"])}</span>{badges}</td>'
-                    f'<td style="padding:11px 0;text-align:right;white-space:nowrap"><span style="font-size:15px;font-weight:700;color:{INK}">{e(r["amt"])}</span>'
+                    f'<td style="padding:11px 0;text-align:right;white-space:nowrap">' + (f'<span style="font-size:11.5px;font-weight:400;color:{MUTE};margin-right:4px">{e(r["amt_label"])}</span>' if r.get("amt_label") else "") + f'<span style="font-size:15px;font-weight:700;color:{INK}">{e(r["amt"])}</span>'
                     f'&nbsp;&nbsp;{link}</td></tr></table></td></tr>')
                 continue
             out.append(
@@ -287,7 +289,7 @@ def render(secs: list, today: date) -> tuple[str, str]:
                 f'style="border-bottom:1px solid {LINE}"><tr>'
                 f'<td style="padding:11px 0 3px;font-size:14.5px;font-weight:700;color:{INK}">{e(r["corp"])}'
                 f'<span style="font-size:12px;font-weight:400;color:{SUB};margin-left:6px">{e(r["cat"])}</span>{badges}</td>'
-                f'<td style="padding:11px 0 3px;text-align:right;font-size:15px;font-weight:700;color:{INK};white-space:nowrap">{e(r["amt"])}</td></tr>'
+                f'<td style="padding:11px 0 3px;text-align:right;font-size:15px;font-weight:700;color:{INK};white-space:nowrap">' + (f'<span style="font-size:11.5px;font-weight:400;color:{MUTE};margin-right:4px">{e(r["amt_label"])}</span>' if r.get("amt_label") else "") + f'{e(r["amt"])}</td></tr>'
                 f'<tr><td style="padding:0 0 11px;font-size:12.5px;color:{SUB};line-height:1.6">{" · ".join(meta) or "&nbsp;"}</td>'
                 f'<td style="padding:0 0 11px;text-align:right;white-space:nowrap;vertical-align:top">{link}</td></tr></table></td></tr>')
         if total > len(rows):
