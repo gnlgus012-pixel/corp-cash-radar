@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-아침 메일 알림 — 일일 갱신이 끝난 data.json(암호화 전)에서 '전국 큰 건'만 골라 메일로 보낸다.
+주간 메일 알림(매주 월요일 아침) — 갱신이 끝난 data.json(암호화 전)에서 '전국 큰 건'만 골라 메일로 보낸다.
 
   1) 2주 안에 자금 들어오는 법인   유입 100억 이상, 원문 납입일이 오늘~14일 뒤 (새로 나온 공시는 NEW)
   2) 새로 나온 큰 공시            유입 100억 이상, 최근 4일 안 공시 중 1)에 없는 것 (한 번만)
@@ -33,11 +33,12 @@ import deal_party as P  # noqa: E402
 SITE = "https://gnlgus012-pixel.github.io/corp-cash-radar/"
 SENT_PATH = C.CACHE_DIR / "alert_sent.json"
 BIG = 100 * 10**8
-PAY_DAYS, LOCK_DAYS, PLEDGE_DAYS, NEW_DAYS = 14, 14, 30, 4
-PLEDGE_ALT_MIN = 30 * 10**8
+PAY_DAYS, LOCK_DAYS, PLEDGE_DAYS, NEW_DAYS = 14, 14, 30, 7
+PLEDGE_MIN = 30 * 10**8
+SEND_WEEKDAY = 0   # 월요일 아침만 발송 (ALERT_FORCE=1 이면 요일 무관)
 KIS = "한국투자증권"
 WD = "월화수목금토일"
-MAX_ROWS = 40
+MAX_ROWS = 80
 
 # 색
 INK, SUB, MUTE, LINE, BG = "#1d2433", "#5b6475", "#98a0ae", "#e8ebf0", "#f4f6f9"
@@ -119,7 +120,7 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
     new_rows, seen = [], set()
     for e in sorted(big, key=lambda e: -amt(e)):
         k = "new:" + e["rcept_no"]
-        if e["date"] < since or k in sent or e["rcept_no"] in pay_rn:
+        if e["date"] < since or e["rcept_no"] in pay_rn:
             continue
         key = (e["corp_name"], e["category"], amt(e))
         if key in seen:
@@ -159,7 +160,7 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
             continue
         lender = i.get("lender") or ""
         kis = lender.startswith(KIS)
-        if not (kis or i.get("lender_kind") in ("저축은행", "캐피탈·여신")):
+        if not (kis or i.get("lender_kind") in ("증권", "은행", "저축은행", "캐피탈·여신")):
             continue
         g = grp.setdefault((i["end"], i["corp_name"], i.get("person") or "", lender), {"val": 0, "loan": 0, "n": 0, "kis": kis, "rn": i.get("rcept_no")})
         g["val"] += i.get("value") or 0
@@ -167,17 +168,17 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
         g["n"] += 1
     pl_rows = []
     for (end, cn, person, lender), g in sorted(grp.items(), key=lambda x: (x[0][0], -x[1]["val"])):
-        if not g["kis"] and g["val"] < PLEDGE_ALT_MIN:
-            continue   # 대환 후보는 담보 평가액 30억 이상만 (한투 담보는 전부)
+        if g["val"] < PLEDGE_MIN:
+            continue   # 담보 평가액 30억 이상만
         ps = [("담보권자", lender[:20])] + ([("대출", eok(g["loan"]))] if g["loan"] else []) + ([("계약", f"{g['n']}건")] if g["n"] > 1 else [])
         pl_rows.append(item(cn, person or "대주주", eok(g["val"]), f"만기 {md(end)}", dday(end, today), ps, dart(g["rn"]),
-                            ["한투 담보"] if g["kis"] else ["대환 후보"], day=end))
+                            ["한투 담보"] if g["kis"] else ["타사 담보"], day=end))
 
     secs = [
-        ("pay", f"2주 안에 자금 들어오는 법인", "유입 100억 이상 · 원문 납입일 기준 · NEW는 최근 4일 안 새 공시", pay_rows),
-        ("new", "새로 나온 큰 공시", "유입 100억 이상 · 위 2주 목록에 없는 것만", new_rows),
+        ("pay", f"2주 안에 자금 들어오는 법인", "유입 100억 이상 · 원문 납입일 기준 · NEW는 지난 1주 새 공시", pay_rows),
+        ("new", "지난 1주 새로 나온 큰 공시", "유입 100억 이상 · 위 2주 목록에 없는 것만", new_rows),
         ("lock", "2주 안에 락업 해제", "법인별 해제 평가액 합계 100억 이상 · 최근 종가 기준", lock_rows),
-        ("pledge", "30일 안에 주식담보 만기", "대주주 개인 · 한투 담보 전부 + 저축은행·캐피탈 담보 30억 이상(대환 후보) · 평가액은 최근 종가", pl_rows),
+        ("pledge", "30일 안에 주식담보 만기", "대주주 개인 · 타 증권사·은행·저축은행·캐피탈 담보(대환 후보) 중심 + 한투 담보 · 평가액 30억 이상 · 최근 종가 기준", pl_rows),
     ]
     return secs, new_keys
 
@@ -185,20 +186,20 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
 def render(secs: list, today: date) -> tuple[str, str]:
     e = html.escape
     n = sum(len(r) for *_, r in secs)
-    subj = f"[법인WM 레이더] {today.month}/{today.day} 큰 건 {n}건" if n else f"[법인WM 레이더] {today.month}/{today.day} 오늘은 큰 건 없음"
+    subj = f"[법인WM 레이더 주간] {today.month}/{today.day} 큰 건 {n}건" if n else f"[법인WM 레이더 주간] {today.month}/{today.day} 이번 주는 큰 건 없음"
     font = "font-family:'Apple SD Gothic Neo','Malgun Gothic','맑은 고딕',sans-serif"
     out = [f'<div style="background:{BG};padding:24px 0;{font}"><table role="presentation" align="center" cellpadding="0" cellspacing="0" '
            f'style="width:100%;max-width:680px;margin:0 auto;border-collapse:collapse">']
     # 머리
     out.append(f'<tr><td style="background:{INK};border-radius:14px 14px 0 0;padding:22px 26px">'
-               f'<div style="color:#9fb0cc;font-size:12px;letter-spacing:.5px">법인WM AI 레이더 · 아침 알림</div>'
+               f'<div style="color:#9fb0cc;font-size:12px;letter-spacing:.5px">법인WM AI 레이더 · 주간 알림 (매주 월요일)</div>'
                f'<div style="color:#fff;font-size:22px;font-weight:700;margin-top:4px">{today.year}.{today.month:02d}.{today.day:02d} ({WD[today.weekday()]}) 큰 건 {n}건</div>'
-               f'<div style="color:#9fb0cc;font-size:12.5px;margin-top:6px">전국 · 100억 이상 · 오늘 아침 갱신 데이터 기준</div></td></tr>')
+               f'<div style="color:#9fb0cc;font-size:12.5px;margin-top:6px">전국 · 오늘 아침 갱신 데이터 기준 · 앞으로 2주 일정과 지난 1주 새 공시</div></td></tr>')
     # 요약 칩
     chips = "".join(
         f'<td style="width:25%;padding:12px 6px;text-align:center;border-right:1px solid {LINE}">'
         f'<div style="font-size:20px;font-weight:700;color:{ACCENT[k]}">{len(r)}</div>'
-        f'<div style="font-size:11.5px;color:{SUB};margin-top:2px">{e(t.replace("2주 안에 ", "").replace("30일 안에 ", "").replace("새로 나온 ", ""))}</div></td>'
+        f'<div style="font-size:11.5px;color:{SUB};margin-top:2px">{e(t.replace("2주 안에 ", "").replace("30일 안에 ", "").replace("지난 1주 새로 나온 ", "새 "))}</div></td>'
         for k, t, _, r in secs)
     out.append(f'<tr><td style="background:#fff;border-bottom:1px solid {LINE}"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>{chips}</tr></table></td></tr>')
     # 섹션
@@ -222,7 +223,7 @@ def render(secs: list, today: date) -> tuple[str, str]:
                            f' <span style="color:{MUTE};font-weight:400">· {nday}건</span></span></td></tr>')
             badges = "".join(
                 f'<span style="display:inline-block;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:4px;margin-left:5px;'
-                f'{"background:#e7f6f0;color:#0f9d76" if b == "NEW" else "background:#fff1e6;color:#e8590c" if b in ("한투 참여", "한투 담보") else "background:#f1ecff;color:#7c3aed"}">{e(b)}</span>'
+                f'{"background:#e7f6f0;color:#0f9d76" if b == "NEW" else "background:#fff1e6;color:#e8590c" if b in ("한투 참여", "한투 담보") else "background:#eef4ff;color:#2563eb" if b == "타사 담보" else "background:#f1ecff;color:#7c3aed"}">{e(b)}</span>'
                 for b in r["badges"])
             meta = [] if r["day"] else [f'<b style="color:{INK}">{e(r["when"])}</b>']
             meta += [f'{e(lb)} <span style="color:{INK}">{e(v)}</span>' for lb, v in r["parties"]]
@@ -266,6 +267,9 @@ def main() -> int:
         return 0
     if not C.OUT_PATH.exists():
         C.warn("data.json 이 없어 메일 알림을 건너뜁니다.")
+        return 0
+    if C.now_kst().weekday() != SEND_WEEKDAY and not os.environ.get("ALERT_FORCE") and not dry:
+        C.log("주간 메일은 월요일에만 보냅니다.")
         return 0
     data = json.loads(C.OUT_PATH.read_text(encoding="utf-8"))
     today = C.now_kst().date()
