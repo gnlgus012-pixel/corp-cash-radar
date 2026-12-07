@@ -228,14 +228,14 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
 def render(secs: list, today: date) -> tuple[str, str]:
     e = html.escape
     n = sum(len(r) for _, _, _, r, _ in secs)
-    subj = f"[법인WM 레이더 주간] {today.month}/{today.day} 큰 건 {n}건" if n else f"[법인WM 레이더 주간] {today.month}/{today.day} 이번 주는 큰 건 없음"
+    subj = f"[법인WM AI 레이더] 주간 섭외 브리핑 ({today.month}/{today.day})"
     font = "font-family:'Apple SD Gothic Neo','Malgun Gothic','맑은 고딕',sans-serif"
     out = [f'<div style="background:{BG};padding:24px 0;{font}"><table role="presentation" align="center" cellpadding="0" cellspacing="0" '
            f'style="width:100%;max-width:680px;margin:0 auto;border-collapse:collapse">']
     # 머리
     out.append(f'<tr><td style="background:{INK};border-radius:14px 14px 0 0;padding:22px 26px">'
-               f'<div style="color:#9fb0cc;font-size:12px;letter-spacing:.5px">법인WM AI 레이더 · 주간 알림 (매주 월요일)</div>'
-               f'<div style="color:#fff;font-size:22px;font-weight:700;margin-top:4px">{today.year}.{today.month:02d}.{today.day:02d} ({WD[today.weekday()]}) 큰 건 {n}건</div>'
+               f'<div style="color:#9fb0cc;font-size:12px;letter-spacing:.5px">법인WM AI 레이더 · 매주 월요일</div>'
+               f'<div style="color:#fff;font-size:22px;font-weight:700;margin-top:4px">주간 섭외 브리핑 · {today.month}/{today.day}({WD[today.weekday()]})</div>'
                f'<div style="color:#9fb0cc;font-size:12.5px;margin-top:6px">전국 · 오늘 아침 갱신 데이터 기준 · 앞으로 2주 일정과 지난 1주 새 공시</div></td></tr>')
     # 요약 칩
     chips = "".join(
