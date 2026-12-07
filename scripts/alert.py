@@ -220,7 +220,7 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
     tail = f"금액 큰 순 {TOP_N}건"
     secs = [
         ("pay", "2주 안에 자금 들어오는 법인", f"유입 100억 이상 · 납입일 기준 · {tail} · NEW는 지난주 신규 공시", *top(pay_rows)),
-        ("new", "지난주 신규 자금유입 공시", f"유입 100억 이상 · 위 목록에 없는 법인 · {tail}", *top(new_rows, False)),
+        ("new", "이번 주 주목할 공시", f"지난주 나온 자금유입 공시 · 100억 이상 · 위 목록에 없는 법인 · {tail}", *top(new_rows, False)),
         ("lock", "2주 안에 락업 해제", f"법인별 해제 평가액 합계 100억 이상 · 최근 종가 기준 · {tail}", *top(lock_rows)),
         ("pledge", "2주 안에 주식담보 만기", f"대주주 개인 · 타사 담보(대환 후보) 중심 + 한투 담보 · 담보주식금액 30억 이상(최근 종가 기준) · {tail}", *top(pl_rows)),
     ]
@@ -243,7 +243,7 @@ def render(secs: list, today: date) -> tuple[str, str]:
     chips = "".join(
         f'<td style="width:25%;padding:12px 6px;text-align:center;border-right:1px solid {LINE}">'
         f'<div style="font-size:20px;font-weight:700;color:{ACCENT[k]}">{len(r)}</div>'
-        f'<div style="font-size:11.5px;color:{SUB};margin-top:2px">{e(t.replace("2주 안에 ", "").replace("30일 안에 ", "").replace("지난주 신규 자금유입 공시", "신규 공시"))}</div></td>'
+        f'<div style="font-size:11.5px;color:{SUB};margin-top:2px">{e(t.replace("2주 안에 ", "").replace("30일 안에 ", "").replace("이번 주 주목할 공시", "주목할 공시"))}</div></td>'
         for k, t, _, r, _ in secs)
     out.append(f'<tr><td style="background:#fff;border-bottom:1px solid {LINE}"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>{chips}</tr></table></td></tr>')
     # 섹션
