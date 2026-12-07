@@ -12,6 +12,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.11", cache: pip}
+      - name: 캐시 불러오기 (읽기만)
+        uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: radar-cache-${{ github.run_id }}
+          restore-keys: radar-cache-
       - run: pip install -r requirements.txt && mkdir -p cache
       - name: 화면 데이터 복호화
         env:
@@ -19,6 +25,7 @@ jobs:
         run: python scripts/seal.py open docs/data/data.enc docs/data/data.json
       - name: 메일 보내기
         env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
           ALERT_SMTP_USER: ${{ secrets.ALERT_SMTP_USER }}
           ALERT_SMTP_PASS: ${{ secrets.ALERT_SMTP_PASS }}
           ALERT_TO: ${{ secrets.ALERT_TO }}

@@ -26,12 +26,24 @@ import collect as C  # noqa: E402
 import underwriter as U  # noqa: E402
 
 STORE_PATH = C.CACHE_DIR / "deal_party.json"
-VER = 2
+VER = 3
 MAX_CALLS = 150
 
 OFFER_RX = re.compile(r"공모|주주배정|실권")
 HEAD_RX = re.compile(r"^(?:\d+\.?)?(?:사채)?(?:발행|배정|제3자배정|제삼자배정)?대상자(?:명|성명)?(?:\(.*\))?$|^성명\(법인명\)$|^대상자$")
 STOP_RX = re.compile(r"^(?:합계|총계|계|소계|-|해당사항없음|해당없음|없음|명칭|성명|법인명)$|^【|^\(\d+\)|^\d+\.")
+
+
+def split_firms(s) -> list[str]:
+    """'1) 삼성증권(…) 2) NH투자증권(…)' · '유안타증권, 한국투자증권' → 각각 정리"""
+    s = re.sub(r"\((?!주\))[^)]*\)?", " ", str(s or ""))   # 영문 병기 등 괄호 제거
+    parts = re.split(r"\s*(?:\d+\s*\)|,|/|·|\n)\s*", s)
+    out = []
+    for p in parts:
+        f = clean_firm(p)
+        if f and f not in out and not re.fullmatch(r"[\W\d]+", f):
+            out.append(f)
+    return out
 
 
 def clean_firm(s: str) -> str:
@@ -116,11 +128,11 @@ def from_doc(rn: str, kind: str) -> tuple[dict, list]:
             out["buyers"] = names
         lead = C.find_value(rows, r"대표주관회사|^주관회사", "text")
         if lead and not re.search(r"해당|없음|^-$", str(lead)):
-            out["lead"] = [clean_firm(lead)]
+            out["lead"] = split_firms(lead)[:6]
     if kind == "doc_treasury":
         b = C.find_value(rows, r"위탁투자중개업자", "text")
         if b and not re.search(r"해당|없음|^-$", str(b)):
-            out["broker"] = clean_firm(b)
+            out["broker"] = "·".join(split_firms(b)[:3])
     return out, sample
 
 
@@ -143,6 +155,9 @@ def from_api(e: dict, kind: str) -> dict:
     else:
         # 주요사항보고서 → 같은 거래의 증권신고서는 보통 같은 날~한 달 반 뒤 (앞 10일까지 허용, 가장 가까운 것)
         near = [r for r in groups if -10 <= (C.parse_ymd(r[:8]) - d0).days <= 45]
+        src = min(near, key=lambda r: abs((C.parse_ymd(r[:8]) - d0).days), default="")
+    if not src:   # 그래도 없으면 45일 안에서 가장 가까운 신고서
+        near = [r for r in groups if abs((C.parse_ymd(r[:8]) - d0).days) <= 45]
         src = min(near, key=lambda r: abs((C.parse_ymd(r[:8]) - d0).days), default="")
     if not src:
         return {"st": "nomatch"}
@@ -167,7 +182,7 @@ def lookup(events: list[dict], store: dict, budget: int = MAX_CALLS, sample: lis
                 info, smp = from_doc(rn, k)
             else:
                 info, smp = from_api(e, k), []
-                if not info.get("lead") and "주요사항" in (e.get("report_nm") or ""):
+                if not info.get("lead"):
                     calls += 1   # 사모 등 증권신고서가 없으면 원문에서 대상자·주관회사
                     info, smp = from_doc(rn, "doc_mezz")
         except (C.OutOfTime, C.DartError):
@@ -196,7 +211,7 @@ def summary(info: dict | None) -> list[tuple[str, str]]:
         b = disp(info["buyers"])
         out.append(("대상자", "·".join(b[:2]) + (f" 외 {len(b) - 2}" if len(b) > 2 else "")))
     if info.get("broker"):
-        out.append(("위탁 증권사", disp([info["broker"]])[0]))
+        out.append(("위탁 증권사", "·".join(disp(info["broker"].split("·")))))
     return out
 
 

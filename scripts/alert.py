@@ -2,10 +2,11 @@
 """
 아침 메일 알림 — 일일 갱신이 끝난 data.json(암호화 전)에서 '전국 큰 건'만 골라 메일로 보낸다.
 
-  1) 새 자금 유입 공시        유입 100억 이상, 최근 4일 안에 새로 나온 공시 (한 번만)
-  2) 3일 안에 납입되는 자금    유입 100억 이상, 공시 원문의 납입일 기준
-  3) 7일 안에 락업 해제        법인별 해제 평가액 합계 100억 이상
-  4) 30일 안에 주식담보 만기    대주주(개인) 계약 중 담보권자가 한국투자증권이거나 저축은행·캐피탈인 것
+  1) 2주 안에 자금 들어오는 법인   유입 100억 이상, 원문 납입일이 오늘~14일 뒤 (새로 나온 공시는 NEW)
+  2) 새로 나온 큰 공시            유입 100억 이상, 최근 4일 안 공시 중 1)에 없는 것 (한 번만)
+  3) 2주 안에 락업 해제            법인별 해제 평가액 합계 100억 이상 (상장 주관사 함께)
+  4) 30일 안에 주식담보 만기        대주주(개인) 계약 중 담보권자가 한국투자증권이거나 저축은행·캐피탈인 것
+  각 거래에 대표주관·인수 증권사 / 메자닌·제3자배정 대상자 / 자사주 위탁 증권사를 붙인다 (deal_party.py)
 
 필요한 GitHub Secrets (없으면 조용히 건너뜀)
   ALERT_SMTP_USER  보내는 Gmail 주소
@@ -27,120 +28,240 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import collect as C  # noqa: E402
+import deal_party as P  # noqa: E402
 
 SITE = "https://gnlgus012-pixel.github.io/corp-cash-radar/"
 SENT_PATH = C.CACHE_DIR / "alert_sent.json"
 BIG = 100 * 10**8
-KIS = ("한국투자증권",)
+PAY_DAYS, LOCK_DAYS, PLEDGE_DAYS, NEW_DAYS = 14, 14, 30, 4
+PLEDGE_ALT_MIN = 30 * 10**8
+KIS = "한국투자증권"
+WD = "월화수목금토일"
+MAX_ROWS = 40
+
+# 색
+INK, SUB, MUTE, LINE, BG = "#1d2433", "#5b6475", "#98a0ae", "#e8ebf0", "#f4f6f9"
+ACCENT = {"pay": "#2563eb", "new": "#0f9d76", "lock": "#7c3aed", "pledge": "#e8590c"}
 
 
 def eok(v) -> str:
-    return "-" if v is None else f"{round(v / 1e8):,}억"
-
-
-def d8(s: str) -> str:
-    return f"{s[:4]}-{s[4:6]}-{s[6:]}" if s and len(s) == 8 and s.isdigit() else (s or "")
+    v = C.to_int(v)
+    if v is None:
+        return "-"
+    e = v / 1e8
+    return f"{e / 1e4:,.1f}조" if e >= 1e4 else f"{round(e):,}억"
 
 
 def dart(rn: str) -> str:
     return f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={rn}" if rn else ""
 
 
-def build(data: dict, sent: dict, today: date) -> tuple[list, dict]:
+def dday(s: str, today: date) -> str:
+    n = (date.fromisoformat(s) - today).days
+    return "D-DAY" if n == 0 else f"D-{n}"
+
+
+def md(s: str) -> str:
+    d = date.fromisoformat(s)
+    return f"{d.month}/{d.day}({WD[d.weekday()]})"
+
+
+def det(e: dict) -> dict:
+    return e.get("detail") or {}
+
+
+def amt(e: dict) -> int:
+    return C.to_int(det(e).get("amount")) or 0
+
+
+def pay_of(e: dict) -> str | None:
+    return dict(det(e).get("dates") or []).get("납입일")
+
+
+def item(corp, cat, amount, when, dd, parties, url, badges=(), note="", day=""):
+    return {"corp": corp, "cat": cat, "amt": amount, "when": when, "dd": dd, "parties": parties,
+            "url": url, "badges": list(badges), "note": note, "day": day}
+
+
+def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]:
     td = today.isoformat()
-    d3, d7, d30 = (today + timedelta(days=n) for n in (3, 7, 30))
-    since = (today - timedelta(days=4)).strftime("%Y%m%d")
-    secs = []
+    since = C.ymd(today - timedelta(days=NEW_DAYS))
     new_keys = {}
+    ev = [e for e in data.get("events") or [] if e.get("type") == "유입" and not det(e).get("old") and not det(e).get("dup")]
+    big = [e for e in ev if amt(e) >= BIG]
 
-    ev = [e for e in data.get("events") or [] if e.get("type") == "유입"
-          and not (e.get("detail") or {}).get("old") and not (e.get("detail") or {}).get("dup")]
-    # 1) 새 유입 공시
-    rows = []
-    for e in sorted(ev, key=lambda e: -((e.get("detail") or {}).get("amount") or 0)):
-        amt = (e.get("detail") or {}).get("amount") or 0
+    def parties(e):
+        return P.summary(party.get(e["rcept_no"]))
+
+    def kis_badge(ps):
+        return ["한투 참여"] if any(KIS in v for _, v in ps) else []
+
+    # 1) 2주 안 납입
+    pay_end = (today + timedelta(days=PAY_DAYS)).isoformat()
+    pay_rows, seen, pay_rn = [], set(), set()
+    for e in sorted(big, key=lambda e: (pay_of(e) or "", -amt(e))):
+        p = pay_of(e)
+        if not p or not (td <= p <= pay_end):
+            continue
+        key = (e["corp_name"], e["category"], amt(e), p)
+        if key in seen:
+            continue
+        seen.add(key)
+        pay_rn.add(e["rcept_no"])
+        ps = parties(e)
+        fresh = e["date"] >= since
+        if fresh:
+            new_keys["new:" + e["rcept_no"]] = td
+        pay_rows.append(item(e["corp_name"], e["category"], eok(amt(e)), f"납입 {md(p)}", dday(p, today), ps,
+                             dart(e["rcept_no"]), (["NEW"] if fresh else []) + kis_badge(ps), day=p))
+
+    # 2) 새 큰 공시 (1에 없는 것)
+    new_rows, seen = [], set()
+    for e in sorted(big, key=lambda e: -amt(e)):
         k = "new:" + e["rcept_no"]
-        if amt >= BIG and e["date"] >= since and k not in sent:
-            pay = dict((e.get("detail") or {}).get("dates") or []).get("납입일", "")
-            rows.append((e["corp_name"], e["category"], eok(amt), f"납입 {pay}" if pay else d8(e["date"]) + " 공시", dart(e["rcept_no"])))
-            new_keys[k] = td
-    secs.append(("새 자금 유입 공시 (100억 이상)", rows))
+        if e["date"] < since or k in sent or e["rcept_no"] in pay_rn:
+            continue
+        key = (e["corp_name"], e["category"], amt(e))
+        if key in seen:
+            continue
+        seen.add(key)
+        p = pay_of(e)
+        new_keys[k] = td
+        ps = parties(e)
+        when = f"납입 {md(p)}" if p and p >= td else f"{int(e['date'][4:6])}/{int(e['date'][6:])} 공시"
+        new_rows.append(item(e["corp_name"], e["category"], eok(amt(e)), when, "", ps, dart(e["rcept_no"]), kis_badge(ps)))
 
-    # 2) 3일 안 납입
-    rows = []
-    for e in ev:
-        amt = (e.get("detail") or {}).get("amount") or 0
-        pay = dict((e.get("detail") or {}).get("dates") or []).get("납입일")
-        if amt >= BIG and pay and td <= pay <= d3.isoformat():
-            rows.append((e["corp_name"], e["category"], eok(amt), f"납입 {pay}", dart(e["rcept_no"])))
-    rows.sort(key=lambda r: r[3])
-    secs.append(("3일 안에 납입되는 자금 (100억 이상)", rows))
-
-    # 3) 7일 안 락업 해제 (법인별 합계)
+    # 3) 2주 안 락업 해제
+    lock_end = (today + timedelta(days=LOCK_DAYS)).isoformat()
+    uw = data.get("underwriter") or {}
     by = {}
     for i in (data.get("lockup") or {}).get("items") or []:
-        if i.get("date") and td <= i["date"] <= d7.isoformat():
-            g = by.setdefault((i["corp_name"], i["date"]), {"amt": 0, "ppl": [], "rn": i.get("rcept_no")})
+        if i.get("date") and td <= i["date"] <= lock_end:
+            g = by.setdefault((i["corp_code"], i["corp_name"], i["date"]), {"amt": 0, "ppl": [], "rn": i.get("rcept_no")})
             g["amt"] += i.get("amount") or 0
-            g["ppl"].append(i.get("person") or "")
-    rows = [(cn, "락업 해제", eok(g["amt"]), f"{dt} · {g['ppl'][0]}{f' 외 {len(g['ppl']) - 1}명' if len(g['ppl']) > 1 else ''}", dart(g["rn"]))
-            for (cn, dt), g in sorted(by.items(), key=lambda x: x[0][1]) if g["amt"] >= BIG]
-    secs.append(("7일 안에 락업 해제 (법인별 100억 이상)", rows))
+            if i.get("person") and i["person"] not in g["ppl"]:
+                g["ppl"].append(i["person"])
+    lock_rows = []
+    for (cc, cn, dt), g in sorted(by.items(), key=lambda x: x[0][2]):
+        if g["amt"] < BIG:
+            continue
+        u = uw.get(cc) or {}
+        ps = [("상장 주관", "·".join(u["lead"][:2]))] if u.get("lead") else []
+        who = (g["ppl"][0] + (f" 외 {len(g['ppl']) - 1}명" if len(g["ppl"]) > 1 else "")) if g["ppl"] else ""
+        lock_rows.append(item(cn, who or "락업 해제", eok(g["amt"]), f"해제 {md(dt)}", dday(dt, today), ps, dart(g["rn"]),
+                              kis_badge(ps), day=dt))
 
-    # 4) 30일 안 주식담보 만기 (한투 / 저축은행·캐피탈)
-    rows = []
+    # 4) 30일 안 주식담보 만기
+    pl_end = (today + timedelta(days=PLEDGE_DAYS)).isoformat()
+    grp = {}
     for i in (data.get("pledge") or {}).get("items") or []:
-        if not i.get("is_person") or not i.get("end") or not (td <= i["end"] <= d30.isoformat()):
+        if not i.get("is_person") or not i.get("end") or not (td <= i["end"] <= pl_end):
             continue
-        kis = any(i.get("lender", "").startswith(k) for k in KIS)
-        alt = i.get("lender_kind") in ("저축은행", "캐피탈·여신")
-        if not (kis or alt):
+        lender = i.get("lender") or ""
+        kis = lender.startswith(KIS)
+        if not (kis or i.get("lender_kind") in ("저축은행", "캐피탈·여신")):
             continue
-        tag = "한투 담보" if kis else "대환 후보"
-        loan = i.get("loan") or i.get("amount_set")
-        rows.append((i["corp_name"], tag, eok(i.get("value")),
-                     f"만기 {i['end']} · {i.get('person', '')} → {i.get('lender', '')[:16]}{f' · 대출 {eok(loan)}' if loan else ''}", dart(i.get("rcept_no"))))
-    rows.sort(key=lambda r: r[3])
-    secs.append(("30일 안에 주식담보 만기 (한투 담보·저축은행·캐피탈)", rows))
-    # 같은 건이 정정공시로 여러 번 잡히면 한 줄만
-    out = []
-    for title, rows in secs:
-        seen, uniq = set(), []
-        for r in rows:
-            if r[:4] not in seen:
-                seen.add(r[:4]); uniq.append(r)
-        out.append((title, uniq))
-    return out, new_keys
+        g = grp.setdefault((i["end"], i["corp_name"], i.get("person") or "", lender), {"val": 0, "loan": 0, "n": 0, "kis": kis, "rn": i.get("rcept_no")})
+        g["val"] += i.get("value") or 0
+        g["loan"] += C.to_int(i.get("loan")) or 0
+        g["n"] += 1
+    pl_rows = []
+    for (end, cn, person, lender), g in sorted(grp.items(), key=lambda x: (x[0][0], -x[1]["val"])):
+        if not g["kis"] and g["val"] < PLEDGE_ALT_MIN:
+            continue   # 대환 후보는 담보 평가액 30억 이상만 (한투 담보는 전부)
+        ps = [("담보권자", lender[:20])] + ([("대출", eok(g["loan"]))] if g["loan"] else []) + ([("계약", f"{g['n']}건")] if g["n"] > 1 else [])
+        pl_rows.append(item(cn, person or "대주주", eok(g["val"]), f"만기 {md(end)}", dday(end, today), ps, dart(g["rn"]),
+                            ["한투 담보"] if g["kis"] else ["대환 후보"], day=end))
+
+    secs = [
+        ("pay", f"2주 안에 자금 들어오는 법인", "유입 100억 이상 · 원문 납입일 기준 · NEW는 최근 4일 안 새 공시", pay_rows),
+        ("new", "새로 나온 큰 공시", "유입 100억 이상 · 위 2주 목록에 없는 것만", new_rows),
+        ("lock", "2주 안에 락업 해제", "법인별 해제 평가액 합계 100억 이상 · 최근 종가 기준", lock_rows),
+        ("pledge", "30일 안에 주식담보 만기", "대주주 개인 · 한투 담보 전부 + 저축은행·캐피탈 담보 30억 이상(대환 후보) · 평가액은 최근 종가", pl_rows),
+    ]
+    return secs, new_keys
 
 
 def render(secs: list, today: date) -> tuple[str, str]:
-    n = sum(len(r) for _, r in secs)
-    subj = f"[법인WM 레이더] {today:%m/%d} 큰 건 {n}건" if n else f"[법인WM 레이더] {today:%m/%d} 오늘은 큰 건 없음"
     e = html.escape
-    parts = [f'<div style="font-family:Apple SD Gothic Neo,Malgun Gothic,sans-serif;font-size:14px;color:#222;max-width:760px">',
-             f'<h2 style="font-size:18px;margin:0 0 4px">법인WM AI 레이더 · {today:%Y.%m.%d} 아침 알림</h2>',
-             f'<div style="color:#666;font-size:12.5px;margin-bottom:14px">전국 큰 건만 · 오늘 아침 갱신 데이터 기준 · <a href="{SITE}">사이트 열기</a></div>']
-    for title, rows in secs:
-        parts.append(f'<h3 style="font-size:15px;margin:18px 0 6px">{e(title)} <span style="color:#888;font-weight:400">{len(rows)}건</span></h3>')
+    n = sum(len(r) for *_, r in secs)
+    subj = f"[법인WM 레이더] {today.month}/{today.day} 큰 건 {n}건" if n else f"[법인WM 레이더] {today.month}/{today.day} 오늘은 큰 건 없음"
+    font = "font-family:'Apple SD Gothic Neo','Malgun Gothic','맑은 고딕',sans-serif"
+    out = [f'<div style="background:{BG};padding:24px 0;{font}"><table role="presentation" align="center" cellpadding="0" cellspacing="0" '
+           f'style="width:100%;max-width:680px;margin:0 auto;border-collapse:collapse">']
+    # 머리
+    out.append(f'<tr><td style="background:{INK};border-radius:14px 14px 0 0;padding:22px 26px">'
+               f'<div style="color:#9fb0cc;font-size:12px;letter-spacing:.5px">법인WM AI 레이더 · 아침 알림</div>'
+               f'<div style="color:#fff;font-size:22px;font-weight:700;margin-top:4px">{today.year}.{today.month:02d}.{today.day:02d} ({WD[today.weekday()]}) 큰 건 {n}건</div>'
+               f'<div style="color:#9fb0cc;font-size:12.5px;margin-top:6px">전국 · 100억 이상 · 오늘 아침 갱신 데이터 기준</div></td></tr>')
+    # 요약 칩
+    chips = "".join(
+        f'<td style="width:25%;padding:12px 6px;text-align:center;border-right:1px solid {LINE}">'
+        f'<div style="font-size:20px;font-weight:700;color:{ACCENT[k]}">{len(r)}</div>'
+        f'<div style="font-size:11.5px;color:{SUB};margin-top:2px">{e(t.replace("2주 안에 ", "").replace("30일 안에 ", "").replace("새로 나온 ", ""))}</div></td>'
+        for k, t, _, r in secs)
+    out.append(f'<tr><td style="background:#fff;border-bottom:1px solid {LINE}"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>{chips}</tr></table></td></tr>')
+    # 섹션
+    for k, title, desc, rows in secs:
+        c = ACCENT[k]
+        out.append(f'<tr><td style="background:#fff;padding:22px 26px 8px">'
+                   f'<div style="border-left:4px solid {c};padding-left:10px"><span style="font-size:16px;font-weight:700;color:{INK}">{e(title)}</span>'
+                   f'<span style="font-size:13px;color:{c};font-weight:700;margin-left:6px">{len(rows)}</span>'
+                   f'<div style="font-size:12px;color:{MUTE};margin-top:2px">{e(desc)}</div></div></td></tr>')
         if not rows:
-            parts.append('<div style="color:#999;font-size:13px">해당 없음</div>')
+            out.append(f'<tr><td style="background:#fff;padding:4px 26px 14px;font-size:13px;color:{MUTE}">해당 없음</td></tr>')
             continue
-        parts.append('<table style="border-collapse:collapse;width:100%;font-size:13px">')
-        for cn, kind, amt, info, url in rows[:30]:
-            link = f'<a href="{url}" style="color:#1f6feb">원문</a>' if url else ""
-            parts.append(f'<tr style="border-bottom:1px solid #eee"><td style="padding:6px 4px"><b>{e(cn)}</b></td>'
-                         f'<td style="padding:6px 4px;color:#555">{e(kind)}</td><td style="padding:6px 4px;text-align:right;white-space:nowrap">{e(amt)}</td>'
-                         f'<td style="padding:6px 4px;color:#555">{e(info)}</td><td style="padding:6px 4px">{link}</td></tr>')
-        if len(rows) > 30:
-            parts.append(f'<tr><td colspan="5" style="padding:6px 4px;color:#888">외 {len(rows) - 30}건은 사이트에서</td></tr>')
-        parts.append("</table>")
-    parts.append('<div style="color:#999;font-size:11.5px;margin-top:20px">금액은 공시 원문 기준이며 평가액은 최근 종가로 계산한 추정치입니다. 이 메일은 레이더 일일 갱신 후 자동 발송됩니다.</div></div>')
-    return subj, "".join(parts)
+        last_day = None
+        for r in rows[:MAX_ROWS]:
+            if r["day"] and r["day"] != last_day:
+                last_day = r["day"]
+                nday = sum(1 for x in rows if x["day"] == r["day"])
+                out.append(f'<tr><td style="background:#fff;padding:14px 26px 2px"><span style="display:inline-block;background:{BG};'
+                           f'border-radius:6px;padding:3px 9px;font-size:12px;font-weight:700;color:{INK}">{e(md(r["day"]))}'
+                           f' <span style="color:{c}">{e(dday(r["day"], today))}</span>'
+                           f' <span style="color:{MUTE};font-weight:400">· {nday}건</span></span></td></tr>')
+            badges = "".join(
+                f'<span style="display:inline-block;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:4px;margin-left:5px;'
+                f'{"background:#e7f6f0;color:#0f9d76" if b == "NEW" else "background:#fff1e6;color:#e8590c" if b in ("한투 참여", "한투 담보") else "background:#f1ecff;color:#7c3aed"}">{e(b)}</span>'
+                for b in r["badges"])
+            meta = [] if r["day"] else [f'<b style="color:{INK}">{e(r["when"])}</b>']
+            meta += [f'{e(lb)} <span style="color:{INK}">{e(v)}</span>' for lb, v in r["parties"]]
+            if r["note"]:
+                meta.append(e(r["note"]))
+            link = f'<a href="{r["url"]}" style="color:{c};text-decoration:none;font-size:12px">원문 ›</a>' if r["url"] else ""
+            if not meta:
+                out.append(
+                    f'<tr><td style="background:#fff;padding:0 26px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                    f'style="border-bottom:1px solid {LINE}"><tr>'
+                    f'<td style="padding:11px 0;font-size:14.5px;font-weight:700;color:{INK}">{e(r["corp"])}'
+                    f'<span style="font-size:12px;font-weight:400;color:{SUB};margin-left:6px">{e(r["cat"])}</span>{badges}</td>'
+                    f'<td style="padding:11px 0;text-align:right;white-space:nowrap"><span style="font-size:15px;font-weight:700;color:{INK}">{e(r["amt"])}</span>'
+                    f'&nbsp;&nbsp;{link}</td></tr></table></td></tr>')
+                continue
+            out.append(
+                f'<tr><td style="background:#fff;padding:0 26px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                f'style="border-bottom:1px solid {LINE}"><tr>'
+                f'<td style="padding:11px 0 3px;font-size:14.5px;font-weight:700;color:{INK}">{e(r["corp"])}'
+                f'<span style="font-size:12px;font-weight:400;color:{SUB};margin-left:6px">{e(r["cat"])}</span>{badges}</td>'
+                f'<td style="padding:11px 0 3px;text-align:right;font-size:15px;font-weight:700;color:{INK};white-space:nowrap">{e(r["amt"])}</td></tr>'
+                f'<tr><td style="padding:0 0 11px;font-size:12.5px;color:{SUB};line-height:1.6">{" · ".join(meta) or "&nbsp;"}</td>'
+                f'<td style="padding:0 0 11px;text-align:right;white-space:nowrap;vertical-align:top">{link}</td></tr></table></td></tr>')
+        if len(rows) > MAX_ROWS:
+            out.append(f'<tr><td style="background:#fff;padding:8px 26px;font-size:12.5px;color:{MUTE}">외 {len(rows) - MAX_ROWS}건은 사이트에서 확인</td></tr>')
+        out.append('<tr><td style="background:#fff;height:8px"></td></tr>')
+    out.append(f'<tr><td style="background:#fff;border-radius:0 0 14px 14px;padding:18px 26px 22px;text-align:center">'
+               f'<a href="{SITE}" style="display:inline-block;background:{INK};color:#fff;text-decoration:none;font-size:13.5px;font-weight:700;padding:10px 22px;border-radius:8px">레이더에서 자세히 보기</a></td></tr>')
+    out.append(f'<tr><td style="padding:14px 26px;font-size:11px;color:{MUTE};line-height:1.6;text-align:center">'
+               f'금액·일정은 공시 원문 기준이며 락업·담보 평가액은 최근 종가로 계산한 추정치입니다.<br>'
+               f'증권사·대상자는 증권신고서 인수인 정보와 원문 표에서 자동으로 읽은 값이라 원문으로 확인해 주세요.</td></tr>')
+    out.append("</table></div>")
+    return subj, "".join(out)
 
 
 def main() -> int:
     user, pw, to = (os.environ.get(k, "").strip() for k in ("ALERT_SMTP_USER", "ALERT_SMTP_PASS", "ALERT_TO"))
-    if not (user and pw and to):
+    dry = os.environ.get("ALERT_DRY")
+    if not (user and pw and to) and not dry:
         C.log("메일 알림 설정(ALERT_SMTP_USER·ALERT_SMTP_PASS·ALERT_TO)이 없어 건너뜁니다.")
         return 0
     if not C.OUT_PATH.exists():
@@ -151,11 +272,27 @@ def main() -> int:
     sent = C.load_json(SENT_PATH, {})
     cut = (today - timedelta(days=60)).isoformat()
     sent = {k: v for k, v in sent.items() if v >= cut}
-    secs, new_keys = build(data, sent, today)
+
+    # 거래 증권사·대상자: 메일에 들어갈 후보만 조회 (접수번호별 캐시)
+    party = C.load_json(P.STORE_PATH, {})
+    if C.DART_KEY:
+        td, end = today.isoformat(), (today + timedelta(days=PAY_DAYS)).isoformat()
+        since = C.ymd(today - timedelta(days=NEW_DAYS))
+        cand = [e for e in data.get("events") or [] if e.get("type") == "유입" and not det(e).get("old")
+                and amt(e) >= BIG and (e["date"] >= since or td <= (pay_of(e) or "") <= end)]
+        try:
+            n = P.lookup(cand, party)
+            C.log(f"거래 증권사 조회 {n}건")
+        except (C.OutOfTime, C.DartError) as ex:
+            C.warn(f"거래 증권사 조회 중단 ({ex.__class__.__name__})")
+        C.save_json(P.STORE_PATH, party)
+
+    secs, new_keys = build(data, sent, today, party)
     subj, body = render(secs, today)
-    if os.environ.get("ALERT_DRY"):
-        Path(os.environ["ALERT_DRY"]).write_text(f"<h1>{html.escape(subj)}</h1>{body}", encoding="utf-8")
-        C.log(f"메일 미리보기 저장 · 섹션별 {[len(r) for _, r in secs]}")
+    counts = [len(r) for *_, r in secs]
+    if dry:
+        Path(dry).write_text(body, encoding="utf-8")
+        C.log(f"메일 미리보기 저장 · 섹션별 {counts}")
         return 0
     msg = MIMEMultipart("alternative")
     msg["Subject"], msg["From"], msg["To"] = subj, user, to
@@ -169,7 +306,7 @@ def main() -> int:
         return 0
     sent.update(new_keys)
     C.save_json(SENT_PATH, sent)
-    C.log(f"메일 알림 발송 · 섹션별 건수 {[len(r) for _, r in secs]}")   # 이름 없이 건수만
+    C.log(f"메일 알림 발송 · 섹션별 건수 {counts}")   # 이름 없이 건수만
     return 0
 
 
