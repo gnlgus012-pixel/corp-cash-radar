@@ -26,12 +26,33 @@ import collect as C  # noqa: E402
 import underwriter as U  # noqa: E402
 
 STORE_PATH = C.CACHE_DIR / "deal_party.json"
-VER = 1
+VER = 2
 MAX_CALLS = 150
 
 OFFER_RX = re.compile(r"공모|주주배정|실권")
 HEAD_RX = re.compile(r"^(?:\d+\.?)?(?:사채)?(?:발행|배정|제3자배정|제삼자배정)?대상자(?:명|성명)?(?:\(.*\))?$|^성명\(법인명\)$|^대상자$")
-STOP_RX = re.compile(r"^(?:합계|총계|계|소계|-|해당사항없음|해당없음|없음)$")
+STOP_RX = re.compile(r"^(?:합계|총계|계|소계|-|해당사항없음|해당없음|없음|명칭|성명|법인명)$|^【|^\(\d+\)|^\d+\.")
+
+
+def clean_firm(s: str) -> str:
+    """'1)삼성증권(Samsung Securities…' → '삼성증권'"""
+    s = re.sub(r"^\s*\d+\s*[).]\s*", "", str(s or ""))
+    s = re.sub(r"\s*\((?![주])[^)]*\)?\s*$", "", s) if re.search(r"[가-힣]", s.split("(")[0]) else s
+    s = re.sub(r"㈜|\(주\)|주식회사", "", s)
+    return re.sub(r"\s+", " ", s).strip()[:40]
+
+
+ALIAS = {"엔에이치투자증권": "NH투자증권", "케이비증권": "KB증권", "아이비케이투자증권": "IBK투자증권", "비엔케이투자증권": "BNK투자증권",
+         "디비금융투자": "DB증권", "디비증권": "DB증권", "에스케이증권": "SK증권", "유안타증권": "유안타증권", "아이엠증권": "iM증권"}
+
+
+def disp(names) -> list[str]:
+    out = []
+    for n in names or []:
+        n = ALIAS.get(n.replace(" ", ""), n)
+        if n not in out:
+            out.append(n)
+    return out
 
 
 def _d(s: str) -> date:
@@ -74,8 +95,9 @@ def names_under_header(rows: list[list[str]]) -> tuple[list[str], list[list[str]
             nv = C.norm(v)
             if not nv or STOP_RX.match(nv) or HEAD_RX.match(nv) or re.fullmatch(r"[\d,.\-%()원주]+", nv) or C.DATE_RE.search(v):
                 break
-            if v not in got:
-                got.append(v[:40])
+            v = clean_firm(v)
+            if v and v not in got:
+                got.append(v)
         if got:
             return got, [x[:6] for x in rows[i:i + 6]]
     return [], []
@@ -94,11 +116,11 @@ def from_doc(rn: str, kind: str) -> tuple[dict, list]:
             out["buyers"] = names
         lead = C.find_value(rows, r"대표주관회사|^주관회사", "text")
         if lead and not re.search(r"해당|없음|^-$", str(lead)):
-            out["lead"] = [U.norm_firm(str(lead))[:30]]
+            out["lead"] = [clean_firm(lead)]
     if kind == "doc_treasury":
         b = C.find_value(rows, r"위탁투자중개업자", "text")
         if b and not re.search(r"해당|없음|^-$", str(b)):
-            out["broker"] = U.norm_firm(str(b))[:30]
+            out["broker"] = clean_firm(b)
     return out, sample
 
 
@@ -113,9 +135,17 @@ def from_api(e: dict, kind: str) -> dict:
     if not groups:
         return {"st": j.get("status")}
     rn = e["rcept_no"]
-    rcs = sorted(groups)
-    src = rn if rn in groups else (max([r for r in rcs if r <= rn], default="") if kind != "equity" or e.get("category") == "IPO 공모"
-                                   else min([r for r in rcs if r >= rn], default="")) or rcs[-1]
+    if rn in groups:
+        src = rn
+    elif e.get("category") == "IPO 공모" or "증권신고서" in (e.get("report_nm") or ""):
+        # 정정·발행조건확정 → 같은 건의 최초 신고서 (앞쪽에서 가장 가까운 것)
+        src = max([r for r in groups if r <= rn and (d0 - C.parse_ymd(r[:8])).days <= back], default="")
+    else:
+        # 주요사항보고서 → 같은 거래의 증권신고서는 보통 같은 날~한 달 반 뒤 (앞 10일까지 허용, 가장 가까운 것)
+        near = [r for r in groups if -10 <= (C.parse_ymd(r[:8]) - d0).days <= 45]
+        src = min(near, key=lambda r: abs((C.parse_ymd(r[:8]) - d0).days), default="")
+    if not src:
+        return {"st": "nomatch"}
     got = U.pick(groups[src])
     return {"lead": got["lead"], "under": (got["co"] + got["under"])[:6], "src": src}
 
@@ -137,6 +167,9 @@ def lookup(events: list[dict], store: dict, budget: int = MAX_CALLS, sample: lis
                 info, smp = from_doc(rn, k)
             else:
                 info, smp = from_api(e, k), []
+                if not info.get("lead") and "주요사항" in (e.get("report_nm") or ""):
+                    calls += 1   # 사모 등 증권신고서가 없으면 원문에서 대상자·주관회사
+                    info, smp = from_doc(rn, "doc_mezz")
         except (C.OutOfTime, C.DartError):
             raise
         except Exception as ex:  # noqa: BLE001
@@ -153,16 +186,17 @@ def summary(info: dict | None) -> list[tuple[str, str]]:
         return []
     out = []
     if info.get("lead"):
-        out.append(("대표주관", "·".join(info["lead"][:2])))
+        ld = disp(info["lead"])
+        out.append(("대표주관", "·".join(ld[:2]) + (f" 외 {len(ld) - 2}" if len(ld) > 2 else "")))
     if info.get("under"):
-        rest = [x for x in info["under"] if x not in (info.get("lead") or [])]
+        rest = [x for x in disp(info["under"]) if x not in disp(info.get("lead"))]
         if rest:
             out.append(("인수", "·".join(rest[:3]) + (f" 외 {len(rest) - 3}" if len(rest) > 3 else "")))
     if info.get("buyers"):
-        b = info["buyers"]
+        b = disp(info["buyers"])
         out.append(("대상자", "·".join(b[:2]) + (f" 외 {len(b) - 2}" if len(b) > 2 else "")))
     if info.get("broker"):
-        out.append(("위탁 증권사", info["broker"]))
+        out.append(("위탁 증권사", disp([info["broker"]])[0]))
     return out
 
 
