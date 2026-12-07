@@ -1779,7 +1779,7 @@ function renderScreen() {
   if (s.watch) on.push("관심법인만");
   if (q) on.push(`'${s.q}' 검색`);
   EXP.screen = {name: "법인스크리너", rows, cols: [["법인", c => c.name], ["종목코드", c => xCode(c.stock_code)], ["시장", c => c.market_label], ["여유자금 점수", c => c.score?.toFixed(1)], ["자금 성격", c => SEG_LABEL[c.segment] || c.segment],
-    ["금융업", c => c.financial ? "Y" : ""], ["현금성자산(억원)", c => c.financial ? "" : xEok(c.metrics?.cash_total)], ["순현금(억원, 참고)", c => c.financial ? "" : xEok(rawNet(c))],
+    ["금융업", c => c.financial ? "Y" : ""], ["현금성자산(억원)", c => c.financial ? "" : xEok(c.metrics?.cash_total)], ["순현금(억원, 참고)", c => c.financial ? "" : xEok(rawNet(c))], ["순현금 별도(억원, 참고)", c => c.financial ? "" : xEok(c.metrics?.net_cash_sep)], ["차입금·사채(억원)", c => xEok(c.fin?.borrowings)],
     ["현금/자산(%)", c => c.financial || c.metrics?.cash_ratio == null ? "" : (c.metrics.cash_ratio * 100).toFixed(1)], ["현금 증감(%)", c => c.financial || c.metrics?.cash_growth == null ? "" : (c.metrics.cash_growth * 100).toFixed(1)],
     ["재무 기준", c => c.fin ? `${c.fin.period} ${c.fin.fs || ""}` : ""], ["대표", c => c.info?.ceo || ""], ["전화", c => c.info?.phone || ""], ["본점 주소", c => c.info?.addr || ""]]};
   $("#sc-count").innerHTML = `${rows.length.toLocaleString()}개사${on.length ? ` · <span style="color:#d6336c">조건: ${esc(on.join(", "))}</span> <a href="#" id="sc-reset">모두 해제</a>` : ""}`;
@@ -2388,11 +2388,14 @@ function openCompany(code) {
         ${f ? `<div class="kv">
           <div><span>${esc(f.cash_label || "현금및현금성자산")}</span><b>${eok(f.cash)}</b></div><div><span>단기금융상품</span><b>${eok(f.st_fin)}</b></div>
           <div><span>차입금·사채 (근사)</span><b>${c.financial ? why(c, "why") : whyCode(c) === "borrow" ? `${eok(f.borrowings)} ${why(c)}` : whyCode(c) === "dup" ? `${eok(f.borrowings)} ${why(c)}` : eok(f.borrowings)}</b></div><div><span title="순현금 = 현금성자산(현금 + 단기금융상품) − 차입금·사채. 참고용, 점수 미반영">순현금 <span class="meta">(참고)</span></span><b style="color:${rawNet(c) == null ? "inherit" : rawNet(c) < 0 ? "var(--out)" : "var(--in)"}">${c.financial ? why(c, "why") : rawNet(c) == null ? (why(c) || "-") : eok(rawNet(c)) + (["borrow", "dup", "unit"].includes(whyCode(c)) ? why(c) : chk(c))}</b></div>
+          ${f.borrow_items?.length ? `<div style="grid-column:1/-1"><span class="meta">차입금·사채 구성: ${f.borrow_items.map(([n, v]) => `${esc(n)} ${eok(v)}`).join(" + ")}${f.borrow_alt ? " (차입금 계정이 없어 '금융부채' 계정으로 대신함 — 차입 외 금융부채가 섞였을 수 있음)" : ""}</span></div>` : ""}
+          ${f.sep ? `<div><span title="별도 = 회사 단독 재무. 금융 자회사(캐피탈·카드 등) 차입이 섞이는 연결과 비교용">순현금 (별도) <span class="meta">(참고)</span></span><b style="color:${(m.net_cash_sep ?? 0) < 0 ? "var(--out)" : "var(--in)"}">${m.net_cash_sep == null ? "-" : eok(m.net_cash_sep)}</b></div><div><span>별도 현금성자산 · 차입금</span><b>${eok((f.sep.cash || 0) + (f.sep.st_fin || 0))} · ${eok(f.sep.borrowings)}</b></div>` : ""}
+          ${f.other_fin || f.lease ? `<div><span title="단기금융상품을 '기타금융자산'에 묶어 적는 회사가 있음(대여금·파생상품 등과 섞여 현금성자산에 넣지 않음)">기타금융자산 (유동, 미포함)</span><b>${eok(f.other_fin)}</b></div><div><span>리스부채 (차입금에 미포함)</span><b>${eok(f.lease)}</b></div>` : ""}
           <div><span>자산총계</span><b>${eok(f.assets)}</b></div><div><span>현금/자산</span><b>${c.financial ? '<span class="meta">금융업</span>' : pct(m.cash_ratio ?? (m.excluded && f.assets ? m.cash_total / f.assets : null))}</b></div>
           <div><span>현금 (전기말)</span><b>${eok(f.cash_prev)}</b></div><div><span>현금 증감</span><b>${c.financial ? '<span class="meta">금융업</span>' : pct(m.cash_growth, 1)}</b></div>
           <div><span>영업활동현금흐름</span><b>${eok(f.ocf)}</b></div><div><span>매출 (누적)</span><b>${eok(f.revenue)}</b></div>
         </div>
-        <div class="meta" style="margin-top:8px">현금성자산 = 현금및현금성자산 + 단기금융상품 (점수 기준) · 순현금 = 현금성자산 − 차입금·사채 (참고용 — 회사마다 차입금 표기가 달라 오차 가능, 점수 미반영)</div>` : `<div class="sub" style="margin:0">DART API에서 재무를 확보하지 못했습니다.</div>`}</div>
+        <div class="meta" style="margin-top:8px">현금성자산 = 현금및현금성자산 + 단기금융상품(만기 3개월 초과 예금) — 점수 기준 · 순현금 = 현금성자산 − 차입금·사채(단기차입금·유동성장기부채·사채·장기차입금, 리스부채 제외) — 참고용, 점수 미반영 · 연결은 금융 자회사 차입까지 포함하므로 별도 기준도 함께 표시</div>` : `<div class="sub" style="margin:0">DART API에서 재무를 확보하지 못했습니다.</div>`}</div>
       <div class="card"><h3>자금 공시 <span class="sub" style="font-weight:400">최근 ${D.meta.lookback_days}일 ${evs.length}건</span></h3>
         <div>${evs.map(e => `<div class="evbox">
           <div class="evhead"><div><div class="t">${typeTag(e.type)} <b>${esc(e.category)}</b> <span class="meta">${dfmt(e.date)} 공시</span></div>
