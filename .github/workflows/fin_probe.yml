@@ -1,0 +1,24 @@
+name: 재무 항목 확인 (수동)
+on:
+  workflow_dispatch:
+    inputs:
+      corp: {required: true}
+      year: {required: false, default: "2026"}
+      reprt: {required: false, default: "11014"}
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt && mkdir -p cache
+      - env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          FP_CORP: ${{ inputs.corp }}
+          FP_YEAR: ${{ inputs.year }}
+          FP_REPRT: ${{ inputs.reprt }}
+        run: python scripts/fin_probe.py
