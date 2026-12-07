@@ -1,0 +1,52 @@
+name: 주간 섭외 브리핑 메일 (매주 월요일 08시)
+# 일일 갱신(07시 시작)이 끝난 화면 데이터로 메일을 보낸다. 갱신이 아직 돌고 있으면 끝날 때까지(최대 90분) 기다린다.
+# GitHub 예약 실행은 정시에 몰려 늦어지는 일이 많아 07:45에 걸어 두고, 8시 전에 일찍 끝나면 8시까지 기다렸다 보낸다.
+on:
+  schedule:
+    - cron: "45 22 * * 0"     # 월요일 07:45 KST
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  send:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: 일일 갱신 끝날 때까지 기다리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 90); do
+            n=$(gh api "repos/${{ github.repository }}/actions/workflows/daily.yml/runs?status=in_progress" --jq '.total_count' || echo 0)
+            q=$(gh api "repos/${{ github.repository }}/actions/workflows/daily.yml/runs?status=queued" --jq '.total_count' || echo 0)
+            [ "$n" = "0" ] && [ "$q" = "0" ] && break
+            echo "일일 갱신 진행 중 — 1분 뒤 다시 확인 ($i)"; sleep 60
+          done
+      - name: 8시까지 기다리기
+        if: github.event_name == 'schedule'
+        run: |
+          now=$(TZ=Asia/Seoul date +%s); t=$(TZ=Asia/Seoul date -d "08:00" +%s)
+          [ "$now" -lt "$t" ] && sleep $((t - now)) || true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip}
+      - name: 캐시 불러오기 (읽기만)
+        uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: radar-cache-${{ github.run_id }}
+          restore-keys: radar-cache-
+      - run: pip install -r requirements.txt && mkdir -p cache
+      - name: 화면 데이터 복호화
+        env:
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+        run: python scripts/seal.py open docs/data/data.enc docs/data/data.json
+      - name: 메일 보내기
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          ALERT_SMTP_USER: ${{ secrets.ALERT_SMTP_USER }}
+          ALERT_SMTP_PASS: ${{ secrets.ALERT_SMTP_PASS }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ALERT_FORCE: "1"
+        run: python scripts/alert.py
