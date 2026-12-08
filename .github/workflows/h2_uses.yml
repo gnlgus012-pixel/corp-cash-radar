@@ -1,0 +1,25 @@
+name: 하반기 조달 사용목적 수집 (일회성)
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt && mkdir -p cache
+      - name: 받기 (결과는 암호화해서만 출력)
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+        run: |
+          python scripts/seal.py open docs/data/data.enc docs/data/data.json
+          python scripts/adhoc/h2_uses.py /tmp/u.json
+          gzip -9 /tmp/u.json
+          echo "===BEGIN==="
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:SITE_PASSWORD -in /tmp/u.json.gz | base64 -w 1000
+          echo "===END==="
