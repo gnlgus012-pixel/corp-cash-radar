@@ -1,6 +1,8 @@
 name: 하반기 조달 사용목적 수집 (일회성)
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      limit: {default: "0"}
 permissions:
   contents: read
 jobs:
@@ -16,9 +18,10 @@ jobs:
         env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+          H2_LIMIT: ${{ inputs.limit }}
         run: |
           python scripts/seal.py open docs/data/data.enc docs/data/data.json
-          python scripts/adhoc/h2_uses.py /tmp/u.json
+          python -u scripts/adhoc/h2_uses.py /tmp/u.json
           gzip -9 /tmp/u.json
           echo "===BEGIN==="
           openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:SITE_PASSWORD -in /tmp/u.json.gz | base64 -w 1000

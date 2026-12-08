@@ -32,13 +32,19 @@ def main():
         w = want.setdefault((e["corp_code"], ep), {"rns": [], "d": []})
         w["rns"].append(e["rcept_no"]); w["d"].append(C.parse_ymd(e["date"]))
     C.log(f"법인·종류 {len(want)}건 조회")
-    for (cc, ep), w in want.items():
+    import os, time
+    lim = int(os.environ.get("H2_LIMIT", "0") or 0)
+    for n, ((cc, ep), w) in enumerate(want.items()):
+        if lim and n >= lim:
+            break
+        t0 = time.monotonic()
         bgn = min(w["d"]) - timedelta(days=150)
         end = min(today, max(w["d"]) + timedelta(days=30))
         try:
             j = C.dart_get(ep, corp_code=cc, bgn_de=C.ymd(bgn), end_de=C.ymd(end))
         except C.DartError as ex:
             j = {"status": "ERR", "message": str(ex)[:80]}
+        print(f"{n} {ep} st={j.get('status')} {time.monotonic() - t0:.1f}s days={(end - bgn).days}", flush=True)
         groups = [g for g in j.get("group") or [] if "사용" in (g.get("title") or "") or "목적" in (g.get("title") or "")]
         res[cc + "|" + ep] = {"rns": w["rns"], "st": j.get("status"), "titles": [g.get("title") for g in j.get("group") or []], "groups": groups}
     out.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
