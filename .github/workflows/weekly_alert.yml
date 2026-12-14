@@ -13,7 +13,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
+      - name: 오늘 이미 보냈으면 건너뛰기
+        id: dup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          today=$(TZ=Asia/Seoul date +%F)
+          n=$(gh api "repos/${{ github.repository }}/actions/workflows/weekly_alert.yml/runs?status=success&per_page=10" \
+              --jq "[.workflow_runs[] | select(.id != ${{ github.run_id }}) | .run_started_at | fromdateiso8601 + 32400 | strftime(\"%Y-%m-%d\") | select(. == \"$today\")] | length")
+          echo "sent=$n" >> "$GITHUB_OUTPUT"
+          [ "$n" != "0" ] && echo "오늘($today) 이미 발송됨 — 건너뜀" || true
       - name: 일일 갱신 끝날 때까지 기다리기
+        if: steps.dup.outputs.sent == '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -24,25 +35,31 @@ jobs:
             echo "일일 갱신 진행 중 — 1분 뒤 다시 확인 ($i)"; sleep 60
           done
       - name: 8시까지 기다리기
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' && steps.dup.outputs.sent == '0'
         run: |
           now=$(TZ=Asia/Seoul date +%s); t=$(TZ=Asia/Seoul date -d "08:00" +%s)
           [ "$now" -lt "$t" ] && sleep $((t - now)) || true
       - uses: actions/checkout@v4
+        if: steps.dup.outputs.sent == '0'
       - uses: actions/setup-python@v5
+        if: steps.dup.outputs.sent == '0'
         with: {python-version: "3.11", cache: pip}
       - name: 캐시 불러오기 (읽기만)
+        if: steps.dup.outputs.sent == '0'
         uses: actions/cache/restore@v4
         with:
           path: cache
           key: radar-cache-${{ github.run_id }}
           restore-keys: radar-cache-
       - run: pip install -r requirements.txt && mkdir -p cache
+        if: steps.dup.outputs.sent == '0'
       - name: 화면 데이터 복호화
+        if: steps.dup.outputs.sent == '0'
         env:
           SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
         run: python scripts/seal.py open docs/data/data.enc docs/data/data.json
       - name: 메일 보내기
+        if: steps.dup.outputs.sent == '0'
         env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           ALERT_SMTP_USER: ${{ secrets.ALERT_SMTP_USER }}
