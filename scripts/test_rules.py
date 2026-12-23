@@ -62,4 +62,19 @@ assert C.due_period(date(2027, 1, 4)) == 20263 and C.due_period(date(2027, 4, 10
 # 담보
 assert P.lender_kind("iM뱅크") == "은행" and P.lender_kind("한국투자증권") == "증권" and H.SURNAMES >= {"담", "김"}
 assert A.loan_sum([{"loan": 100, "signed": "a"}, {"loan": 100, "signed": "a"}, {"loan": 100, "signed": "b"}]) == 200
+# 납입 지연: 정정 묶음의 첫 날짜 기준, 2주 미만·이미 지난 날짜는 제외, 정정전 날짜는 같은 항목·같은 회차만
+import delay as DL
+def dl(prev, *evs):
+    evs = list(evs); X.mark_duplicates(evs)
+    DL.mark(evs, date(2026, 12, 23), 14, lambda e, now: prev)
+    return [(e["detail"].get("delay") or {}).get("days") for e in evs]
+assert dl(None, ev("20260915", U, 100, "2026-12-30"), ev("20261217", "[기재정정]" + U, 100, "2027-04-08", "2026-09-15")) == [None, 99]
+assert dl(None, ev("20261201", U, 100, "2026-12-29"), ev("20261217", "[기재정정]" + U, 100, "2026-12-31", "2026-12-01")) == [None, None]
+assert dl("2026-01-01", ev("20261001", "[기재정정]" + U, 100, "2026-11-30", "2026-08-01")) == [None]
+assert dl("2026-10-30", ev("20261201", "[기재정정]" + U, 100, "2027-01-28", "2026-08-01")) == [90]
+T = [[["정정항목", "정정사유", "정정 전", "정정 후"], ["8. 납입일", "일정 변경", "2026년 10월 30일", "2027년 01월 28일"], ["상장예정일", "일정 변경", "2026-01-01", "2027-01-28"],
+      ["기타", "-", "가. 납입일 : 2026.09.30 상장일 2026.10.20", "가. 납입일 : 2027.01.28 상장일 2027.02.20"], ["납입일", "2회차", "2026-05-01", "2026-06-01"]]]
+RX = next(x for k, x in C.CFG["details"]["specs"]["유상증자"]["dates"] if k == "납입일")
+assert DL.prev_date(T, RX, "2027-01-28", C.norm, C.parse_date) == "2026-09-30"
+assert DL.prev_date(T[:1], RX, "2027-03-01", C.norm, C.parse_date) is None
 print("규칙 점검 통과")

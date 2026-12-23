@@ -1207,6 +1207,38 @@ def update_details(events: list[dict]) -> dict:
     return contacts
 
 
+def mark_delays(events: list[dict]) -> None:
+    """납입 지연 표시 (delay.py). 정정전 날짜는 원문을 한 번만 읽어 cache/delays.json 에 보관"""
+    import delay
+    path = CACHE_DIR / "delays.json"
+    cache = load_json(path, {})
+    st = {"n": 0, "err": 0, "stop": False}
+
+    def read_prev(e: dict, now: str) -> str | None:
+        rn = e["rcept_no"]
+        if rn in cache or st["stop"]:
+            return cache.get(rn)
+        try:
+            text, err = dart_document(rn)
+        except (OutOfTime, DartError) as ex:
+            st["stop"] = True
+            warn(f"납입 지연 확인 중단: {ex.__class__.__name__} — 다음 실행에서 이어서")
+            return None
+        st["n"] += 1
+        if text is None:
+            st["err"] += 1
+            return None                  # 저장하지 않고 다음 실행에서 다시
+        tabs = [[[_cell_text(m[1]) for m in CELL_RE.findall(tr)] for tr in TR_RE.findall(t)] for t in TABLE_RE.findall(text)]
+        key = delay.KEY[e["category"]][0]
+        rx = next(x for k, x in CFG["details"]["specs"][e["category"]]["dates"] if k == key)
+        cache[rn] = delay.prev_date(tabs, rx, now, norm, parse_date)
+        return cache[rn]
+
+    n = delay.mark(events, now_kst().date(), CFG["scoring"].get("delay_min_days", 14), read_prev)
+    save_json(path, cache)
+    log(f"납입 지연 {n}건 · 정정 원문 {st['n']}건 확인(오류 {st['err']}) · 정정전 날짜 확보 {sum(1 for v in cache.values() if v)}/{len(cache)}건")
+
+
 def fmt_event_detail(e: dict) -> str:
     det = e.get("detail")
     if not det:
@@ -1406,7 +1438,8 @@ def score_companies(universe: dict, fins: dict, events: list[dict], ref: dict | 
         m = metrics[cc]
         live = [e for e in evs if not (e.get("detail") or {}).get("old") and not (e.get("detail") or {}).get("dup")]
         score_floor = ymd(today - timedelta(days=sc.get("inflow_window_days", 90)))
-        inflow_cats = {e["category"] for e in live if e["type"] == "유입" and e["date"] >= score_floor}
+        inflow_cats = {e["category"] for e in live if e["type"] == "유입" and e["date"] >= score_floor
+                       and not (e.get("detail") or {}).get("delay")}   # 납입이 계속 밀리는 건은 유입 점수에서 제외
         ev_pts = min(len(inflow_cats) * sc["points_per_inflow_category"], w["inflow_event"])
         detail = {
             "cash_total": round(r_cash[cc] * w["cash_total"], 1) if cc in r_cash else 0,
@@ -1432,6 +1465,11 @@ def score_companies(universe: dict, fins: dict, events: list[dict], ref: dict | 
             d = f"{e['date'][:4]}.{e['date'][4:6]}.{e['date'][6:]}"
             extra = fmt_event_detail(e)
             points.append(f"{d} {e['category']} 공시{f' ({extra})' if extra else ''} — {e['hint']}")
+        for e in live:
+            dl = (e.get("detail") or {}).get("delay")
+            if dl:
+                points.append(f"{dl['label']} 지연 — {e['category']} 날짜가 {dl['from']} → {dl['to']}로 {dl['days']}일 밀림 "
+                              f"(유입 점수 제외, 실제 입금 여부 확인 후 접촉)")
         if m and m.get("financial"):
             f = fins[cc]
             points.append(f"금융회사 — {f.get('cash_label', '현금및현금성자산')} {eok(m['cash_total'])} "
@@ -1897,6 +1935,7 @@ def main() -> int:
                 det["amount_label"] = det["amount_label"].replace("공모", "조달", 1)
     from dedupe import mark_duplicates
     log(f"같은 거래 정리: {mark_duplicates(events)}")
+    mark_delays(events)
     missing = [e for e in events if not e.get("detail") and e["date"] >= ymd(now_kst().date() - timedelta(days=7))]
     STATS["detail_missing_7d"] = len(missing)
     if len(missing) >= 15:
