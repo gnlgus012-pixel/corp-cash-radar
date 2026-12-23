@@ -325,13 +325,13 @@ def period_end(p: str) -> tuple[str | None, str | None, bool]:
 
 def lender_kind(s: str) -> str:
     s = nz(s)
-    if re.search(r"증권|투자증권|금융투자", s):
+    if re.search(r"증권|투자증권|금융투자", s) or s in ("대신", "키움", "유안타"):
         return "증권"
     if re.search(r"저축은행", s):
         return "저축은행"
-    if re.search(r"은행|농협|수협|신협|새마을", s):
+    if re.search(r"은행|농협|수협|신협|새마을|(?i:im|아이엠|카카오|케이|토스)뱅크", s):
         return "은행"
-    if re.search(r"캐피탈|카드|대부|파이낸셜|여신", s):
+    if re.search(r"캐피탈|카드|대부|파이낸셜|여신|리드코프|퍼센트", s):
         return "캐피탈·여신"
     if re.search(r"세무서|국세청|공탁|법원", s):
         return "세금·공탁"
@@ -373,7 +373,11 @@ def build(store: dict, hstore: dict, prices: dict, today: date, corp_map: dict) 
                 STATS["dup_row"] += 1
                 continue
             seen.add(key)
-            amt = next((l["amount"] for l in loans if l.get("shares") and l["shares"] == c["shares"]), None)
+            # 대출금액 표와 연결: 주식 수 + 채무자 이름이 모두 같은 줄 우선 (같은 수량을 맡긴 가족끼리 금액이 뒤바뀌지 않게)
+            ls = [l for l in loans if l.get("shares") and l["shares"] == c["shares"]]
+            own = [l for l in ls if nz(l.get("debtor")) and nz(c["name"]) and (nz(c["name"]) in nz(l["debtor"]) or nz(l["debtor"]) in nz(c["name"]))]
+            pick = own or [l for l in ls if not nz(l.get("debtor"))] or (ls if len({l["amount"] for l in ls}) == 1 else [])
+            amt = pick[0]["amount"] if pick else None
             items.append({"corp_code": cc, "corp_name": d["corp_name"], "corp_cls": d.get("corp_cls", ""),
                           "stock_code": d.get("stock_code") or corp_map.get(cc, {}).get("stock_code", ""),
                           "reporter": d.get("flr_nm", ""), "person": c["name"], "rel": c["rel"],
@@ -382,6 +386,14 @@ def build(store: dict, hstore: dict, prices: dict, today: date, corp_map: dict) 
                           "start": st, "end": end, "open_end": open_end, "period": c["period"],
                           "loan": amt, "src": "5% 보고", "rcept_no": rn, "date": H.ymd_dash(d["date"]),
                           "reason": p.get("reason", "")})
+    # 같은 계약을 여러 보고자(가족·계열사)가 각자 보고하면 가장 최근 보고서 것만 (한 사람 담보가 2~3배로 잡히던 문제)
+    newest = {}
+    for it in items:
+        k = (it["corp_code"], nz(it["person"]), lnorm(it["lender"]), it["signed"])
+        newest[k] = max(newest.get(k, ""), it["rcept_no"])
+    before = len(items)
+    items = [it for it in items if not it["signed"] or it["rcept_no"] == newest[(it["corp_code"], nz(it["person"]), lnorm(it["lender"]), it["signed"])]]
+    STATS["dup_reporter"] = before - len(items)
     # ② 최대주주 변경 수반 담보 (회사·채무자별 최신 공시) — ①과 같은 계약이면 금액만 붙임
     hlatest = {}
     for rn, d in (hstore.get("docs") or {}).items():

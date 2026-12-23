@@ -279,7 +279,7 @@ tbody tr.click:hover{background:var(--surface-2)}
 .rg-reset{margin-left:auto;border:0;background:#d9480f;color:#fff;border-radius:8px;padding:6px 12px;font-weight:600;cursor:pointer}
 .legend{display:flex;gap:14px;font-size:12px;color:var(--ink-2);margin-bottom:6px}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
-@media (max-width:640px){.hide-m{display:none}.search input{width:150px}}
+@media (max-width:640px){.hide-m{display:none}.hd .grow{display:none}.search{flex:1 1 150px;min-width:0}.search input{width:100%;max-width:none}header .themebtn{flex:none}}
 /* 비밀번호 화면 */
 .gate{position:fixed;inset:0;z-index:100;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:16px}
 .gate[hidden]{display:none}
@@ -768,6 +768,8 @@ const relTime = iso => {
 const DART_LINK = (e, label) => e.rcept_no
   ? `<a class="dartbtn" href="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${esc(e.rcept_no)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${label || "DART 원문"} ↗</a>` : "";
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; };
+const isoPlus = n => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; };   // 오늘 ± n일 (기기 시간)
+const live = e => !e.detail?.dup;   // 이후 정정·확정 공시로 대체되지 않은, 지금 유효한 공시
 const amtTxt = (det) => det && det.amount ? (det.amount >= 1e8 ? eok(det.amount) : `${det.amount.toLocaleString()}원`) : "";
 const OLD_TAG = e => e.detail?.old ? `<span class="tag gray" title="과거에 낸 공시를 정정한 것 — 신규 자금 유입으로 보지 않음">과거공시 정정 (최초 ${esc(e.detail.first_filed)})</span>` : "";
 // 올해 날짜는 MM.DD, 다른 해는 YY.MM.DD
@@ -777,6 +779,7 @@ const evBrief = e => {  // 한 줄 요약: 금액 · 첫 일정
   const p = [];
   if (d.old) p.push(OLD_TAG(e));
   if (d.superseded_by && !d.old) p.push(`<span class="tag gray" title="같은 건이 이후 공시로 정정됨 — 최신 공시 기준으로 보세요">이후 정정됨</span>`);
+  if (d.same_as) p.push(`<span class="tag gray" title="영구 전환사채 등은 메자닌·신종자본증권 공시가 함께 나옵니다 — 메자닌 쪽 한 건으로 셉니다">메자닌 공시와 같은 건</span>`);
   if (d.amount) p.push(`${esc(d.amount_label)} <b>${amtTxt(d)}</b>`);
   if (d.dates?.[0]) p.push(`${esc(d.dates[0][0])} ${esc(sdate(d.dates[0][1]))}`);
   return p.join(" · ");
@@ -1094,6 +1097,11 @@ function init(data) {
 
   let b = "";
   if (D.meta.is_sample) b += `<div class="banner sample"><b>샘플 데이터</b> — 화면 확인용 가상 법인입니다. GitHub Actions 첫 실행 후 실제 데이터로 바뀝니다.</div>`;
+  const nowD = new Date(), gd = `${g.getFullYear()}-${String(g.getMonth() + 1).padStart(2, "0")}-${String(g.getDate()).padStart(2, "0")}`;
+  if (![0, 6].includes(nowD.getDay()) && nowD.getHours() >= 9 && gd < todayIso())
+    b += `<div class="banner warn"><b>오늘 아침 갱신 전 데이터입니다</b> — ${esc(gd.replaceAll("-", "."))} 기준. 오늘 나온 공시는 아직 없습니다.</div>`;
+  const miss = D.meta.stats?.detail_missing_7d || 0;
+  if (miss >= 15) b += `<div class="banner warn"><b>최근 7일 공시 ${miss}건의 금액·일정을 아직 읽지 못했습니다</b> — 해당 건은 'DART 원문'에서 확인해 주세요. 다음 갱신에서 채워집니다.</div>`;
   if (D.meta.warnings?.length) b += `<details class="banner warn"><summary>수집 경고 ${D.meta.warnings.length}건</summary><ul>${D.meta.warnings.map(w=>`<li>${esc(w)}</li>`).join("")}</ul></details>`;
   $("#banners").innerHTML = b;
 
@@ -1176,7 +1184,7 @@ document.addEventListener("click", e => { const b = e.target.closest("[data-dl]"
 
 function renderBrief() {
   const d7 = daysAgo(7), d14 = daysAgo(14);
-  const e7 = D.events.filter(e => e.date >= d7);
+  const e7 = D.events.filter(e => e.date >= d7 && live(e));
   const inN = e7.filter(e => e.type === "유입").length, outN = e7.length - inN;
   const hi = D.companies.filter(c => c.score >= 70).length;
   $("#brief-sub").textContent = `최근 ${D.meta.lookback_days}일 자금 공시 ${D.events.length.toLocaleString()}건 · 분석 법인 ${D.companies.length.toLocaleString()}개사`;
@@ -1199,7 +1207,7 @@ function renderBrief() {
 
   const sig = [];
   const seen = new Set();
-  D.events.filter(e => e.type === "유입" && e.date >= d14 && !e.detail?.old).forEach(e => {
+  D.events.filter(e => e.type === "유입" && e.date >= d14 && !e.detail?.old && live(e)).forEach(e => {
     const c = CO_BY_CODE[e.corp_code];
     if (!c || seen.has(c.corp_code)) return;
     seen.add(c.corp_code); sig.push({e, c});
@@ -1213,7 +1221,7 @@ function renderBrief() {
     </div>`).join("") || `<div class="empty">최근 14일 유입 공시가 없습니다.</div>`;
 
   // 다가오는 일정: 이벤트 원문에서 뽑은 날짜 중 오늘~30일 이내 (기간 종료일은 제외)
-  const t0 = todayIso(), t30 = (() => { const d = new Date(); d.setDate(d.getDate() + 30); return d.toISOString().slice(0, 10); })();
+  const t0 = todayIso(), t30 = isoPlus(30);
   const sched = [];
   const seenS = new Set();
   const CASH_DATES = /납입|지급|양수|양도|기간 시작|투자 시작|차입일|매도일|대여 시작|상환일|취득일/;  // 실제 자금이 오가는 날만
@@ -1237,11 +1245,13 @@ function renderBrief() {
   if (big.length > 6) $("#bigIn").insertAdjacentHTML("beforeend", `<div class="meta" style="padding-top:8px">외 ${big.length - 6}건 — 자금 공시 탭 '자금 일정 기준'에서 전체 확인</div>`);
   bindCo($("#bigIn"));
   // 대주주 주식담보대출 만기를 먼저(향후 90일, 날짜순) → 그 다음 회사채·메자닌(향후 30일, 금액순)
-  const t90 = (() => { const d = new Date(); d.setDate(d.getDate() + 90); return d.toISOString().slice(0, 10); })();
+  const t90 = isoPlus(90);
   const calI = D.calendar?.items || [];
   const pled = calI.filter(i => i.kind === "주식담보 만기" && i.date >= t0 && i.date <= t90).sort((a, b) => a.date.localeCompare(b.date));
   const rest = calI.filter(i => (i.kind === "회사채 만기" || i.kind === "메자닌 만기") && i.date >= t0 && i.date <= t30).sort((a, b) => (b.amount || 0) - (a.amount || 0));
-  const mats = [...pled, ...rest].slice(0, 6);
+  // 대출 한 건에 담보를 여러 번 나눠 맡기면 같은 줄이 반복되므로 한 줄로, 회사채·메자닌 자리도 2줄은 남긴다
+  const pk = new Set(), pled1 = pled.filter(i => { const k = [i.corp_code, i.date, i.label, i.amount].join("|"); return pk.has(k) ? false : pk.add(k); });
+  const nb = Math.min(2, rest.length), mats = [...pled1.slice(0, 6 - nb), ...rest].slice(0, 6);
   $("#soonMat").innerHTML = mats.map(i => `
     <div class="li click" data-co="${esc(i.corp_code)}">
       <div class="dt">${i.date.slice(5).replace("-", ".")}<div class="dd">${dday(i.date)}</div></div>
@@ -1318,7 +1328,7 @@ function renderFlow() {
     });
   } else {
     D.events.forEach(e => e._sd = null);
-    inPeriod = D.events.filter(e => e.date >= from);
+    inPeriod = D.events.filter(e => e.date >= from && live(e));   // 정정 전 공시는 최신 공시 한 건으로 (법인 상세에는 모두 표시)
   }
   const rows = inPeriod.filter(e =>
     (!f.type || e.type === f.type) && (!f.cat || e.category === f.cat) && mktMatch(e.corp_code, e.corp_cls, f.mkt) &&
@@ -1349,7 +1359,8 @@ function renderFlow() {
     ["시장", e => CLS_L[e.corp_cls] || e.corp_cls], ["여유자금 점수", e => CO_BY_CODE[e.corp_code]?.score?.toFixed(0) ?? ""], ["금액(억원)", e => xEok(e.detail?.amount)], ["금액 항목", e => e.detail?.amount_label || ""],
     ["주요 일정", e => (e.detail?.dates || []).map(([k, v]) => `${k} ${v}`).join(" / ")], ["자금 용도", e => (e.detail?.uses || []).map(u => Array.isArray(u) ? `${u[0]} ${xEok(u[1])}억` : u).join(" / ")],
     ["과거공시 정정", e => e.detail?.old ? "Y" : ""], ["공시명", e => e.report_nm], ["DART 원문", e => xUrl(e.rcept_no)]]};
-  $("#ev-count").textContent = `${rows.length.toLocaleString()}건${rows.length > LIMIT ? ` (상위 ${LIMIT}건 표시)` : ""}`;
+  const nDup = f.basis === "sched" ? 0 : D.events.filter(e => e.date >= from && !live(e)).length;
+  $("#ev-count").textContent = `${rows.length.toLocaleString()}건${rows.length > LIMIT ? ` (상위 ${LIMIT}건 표시)` : ""}${nDup ? ` · 이후 정정된 공시 ${nDup}건 제외` : ""}`;
   const th = (k, cls = "") => `<th class="sort ${cls} ${f.sort === k ? (f.dir > 0 ? "asc" : "desc") : ""}" data-k="${k}">${EV_COLS[k].l}</th>`;
   const sch = f.basis === "sched";
   $("#evTable").innerHTML = `<thead><tr>${sch ? th("sched") : ""}${th("date")}${th("type")}${th("cat")}${th("name")}${th("mkt", "hide-m")}${th("score", "num")}${th("amount")}${th("report")}</tr></thead><tbody>${
@@ -1388,7 +1399,7 @@ function drawFlowChart() {
       weeks.push({s: ymd(start), e: ymd(end), lbl: `${start.getMonth()+1}/${start.getDate()}`, in: 0, out: 0});
     }
   }
-  D.events.forEach(ev => { const w = weeks.find(w => ev.date >= w.s && ev.date <= w.e); if (w) w[ev.type === "유입" ? "in" : "out"]++; });
+  D.events.filter(live).forEach(ev => { const w = weeks.find(w => ev.date >= w.s && ev.date <= w.e); if (w) w[ev.type === "유입" ? "in" : "out"]++; });
   // 외부 라이브러리 없이 SVG로 그림 (사내망에서 CDN이 막혀도 동작)
   const W = Math.max(300, Math.round($("#flowChart").clientWidth || 600)), H = W < 500 ? 200 : 240, L = 30, R = 6, T = 8, B = 24;
   const max = Math.max(1, ...weeks.map(w => Math.max(w.in, w.out)));
@@ -2094,17 +2105,17 @@ function mpInfo() {   // 법인별 섭외 정보 (등급·대주주 이슈) — 
   const I = {}, td = todayIso(), R = RAW || D;      // 지도는 담당 지역 설정과 상관없이 전국
   const cos = {}; (R.companies || []).forEach(c => cos[c.corp_code] = c);
   Object.entries(R.geo?.corps || {}).forEach(([cc, p]) => { I[cc] = {cc, k: cc, p, co: cos[cc], pl: null, lk: null, ow: 0}; });
-  const d90 = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
+  const d90 = isoPlus(90);
   (R.pledge?.items || []).forEach(i => { const o = I[i.corp_code]; if (!o || !i.is_person) return;   // 대주주 개인 담보만
     const x = o.pl ??= {n: 0, v: 0, ppl: new Set(), kis: 0, alt: 0, end: null, soon: 0, rows: []};
     x.n++; x.v += i.value || 0; x.ppl.add(i.person); x.rows.push(i);
     if (plKis(i.lender)) x.kis++;
     if (plAlt(i.lender_kind)) x.alt++;
     if (i.end && i.end >= td) { if (!x.end || i.end < x.end) x.end = i.end; if (i.end <= d90) x.soon++; } });
-  const lim = new Date(Date.now() + 180 * 864e5).toISOString().slice(0, 10);
+  const lim = isoPlus(180);
   (R.lockup?.items || []).forEach(i => { const o = I[i.corp_code]; if (!o || !i.date || i.date < td || i.date > lim) return;
     const x = o.lk ??= {date: i.date, n: 0, amt: 0}; if (i.date < x.date) x.date = i.date; x.n++; x.amt += i.amount || 0; });
-  const since = new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10).replaceAll("-", "");
+  const since = isoPlus(-90).replaceAll("-", "");
   (R.holders?.items || []).forEach(i => { const o = I[i.corp_code]; if (o && (i.date || "") >= since && !i.cancelled) { o.ow++; (o.owr ??= []).push(i); } });
   Object.values(I).forEach(o => {
     o.score = o.co?.score ?? null;
@@ -2150,7 +2161,7 @@ const mpShort = o => {   // 점 위 이름표에 붙이는 한 줄 요약
 // 섭외 포인트: "무슨 일이 있고(사실) → 그래서 무엇을 제안할지(액션)" 한 줄씩 — 팝업·목록 공용
 const pName = i => `${i.person}${i.rel || i.relation ? `(${i.rel || i.relation})` : ""}`;
 function mpPoints(o) {
-  const P = [], td = todayIso(), d90 = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
+  const P = [], td = todayIso(), d90 = isoPlus(90);
   const loanOf = i => i.loan || i.amount_set;
   const lnm = l => { const x = String(l || "").replace(/\(주\)|㈜|주식회사/g, "").trim(); return x.length > 16 ? x.slice(0, 16) + "…" : x; };
   const rowTxt = i => `${pName(i)}: ${lnm(i.lender)}에서 ${loanOf(i) ? eok(loanOf(i)) + " 대출" : "대출"} (담보 주식 ${i.value ? eok(i.value) : (i.shares || 0).toLocaleString() + "주"})${i.end ? ` · 만기 ${ymdDot(i.end)} (${dday(i.end)})` : ""}`;
@@ -2542,7 +2553,7 @@ function openCompany(code) {
       <div class="card"><h3>자금 공시 <span class="sub" style="font-weight:400">최근 ${D.meta.lookback_days}일 ${evs.length}건</span></h3>
         <div>${evs.map(e => `<div class="evbox">
           <div class="evhead"><div><div class="t">${typeTag(e.type)} <b>${esc(e.category)}</b> <span class="meta">${dfmt(e.date)} 공시</span></div>
-          <div class="d" style="font-size:12.5px;color:var(--ink-2);margin-top:2px">${esc(e.report_nm)} ${OLD_TAG(e)}${e.detail?.superseded_by && !e.detail?.old ? '<span class="tag gray">이후 정정됨 — 최신 공시 기준</span>' : ""}</div></div>${DART_LINK(e)}</div>
+          <div class="d" style="font-size:12.5px;color:var(--ink-2);margin-top:2px">${esc(e.report_nm)} ${OLD_TAG(e)}${e.detail?.superseded_by && !e.detail?.old ? '<span class="tag gray">이후 정정됨 — 최신 공시 기준</span>' : ""}${e.detail?.same_as ? '<span class="tag gray">메자닌 공시와 같은 건</span>' : ""}</div></div>${DART_LINK(e)}</div>
           ${evFull(e)}
           <div class="meta" style="margin-top:4px">${esc(e.hint ?? D.meta.hints?.[e.category] ?? "")}</div></div>`).join("") || `<div class="empty">공시 없음</div>`}</div></div>
       ${ownerCard(code)}
@@ -2580,7 +2591,7 @@ function openMini(code) {
       <div class="card"><h3>자금 공시 <span class="sub" style="font-weight:400">최근 ${D.meta.lookback_days}일 ${evs.length}건</span></h3>
         <div>${evs.slice(0, 30).map(e => `<div class="evbox">
           <div class="evhead"><div><div class="t">${typeTag(e.type)} <b>${esc(e.category)}</b> <span class="meta">${dfmt(e.date)} 공시</span></div>
-          <div class="d" style="font-size:12.5px;color:var(--ink-2);margin-top:2px">${esc(e.report_nm)} ${OLD_TAG(e)}${e.detail?.superseded_by && !e.detail?.old ? '<span class="tag gray">이후 정정됨 — 최신 공시 기준</span>' : ""}</div></div>${DART_LINK(e)}</div>
+          <div class="d" style="font-size:12.5px;color:var(--ink-2);margin-top:2px">${esc(e.report_nm)} ${OLD_TAG(e)}${e.detail?.superseded_by && !e.detail?.old ? '<span class="tag gray">이후 정정됨 — 최신 공시 기준</span>' : ""}${e.detail?.same_as ? '<span class="tag gray">메자닌 공시와 같은 건</span>' : ""}</div></div>${DART_LINK(e)}</div>
           ${evFull(e)}
           <div class="meta" style="margin-top:4px">${esc(e.hint ?? D.meta.hints?.[e.category] ?? "")}</div></div>`).join("") || `<div class="empty">공시 없음</div>`}</div></div>
       ${ownerCard(code)}

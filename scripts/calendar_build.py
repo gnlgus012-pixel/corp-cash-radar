@@ -80,7 +80,9 @@ def bond_tranches(store: dict) -> None:
     want = sorted({(h["corp_code"], h["date"][:4]) for h in store.get("bonds", {}).values()}, key=lambda x: x[1], reverse=True)
     for cc, y in want:
         key = f"{cc}:{y}"
-        if key in done and (int(y) < this_year and done[key].get("ok")):
+        # 지난 해 자료는 그 해가 끝난 뒤 한 번 더 받아야 확정 (연말 마지막 실행 뒤 접수분 누락 방지). at 이 없는 예전 기록은 작년 것만 다시
+        fixed = done.get(key, {}).get("at", "") > y or int(y) < this_year - 1
+        if key in done and int(y) < this_year and done[key].get("ok") and fixed:
             continue
         if STATS["api"] >= MAX_API:
             STATS["api_deferred"] += 1
@@ -91,7 +93,7 @@ def bond_tranches(store: dict) -> None:
         for d in C._walk_dicts(j):
             if d.get("rpd") and d.get("slta") and d.get("tm") is not None:
                 rows.append({k: d.get(k) for k in ("rcept_no", "corp_name", "bdnmn", "tm", "slta", "rpd", "pymd", "intr", "isrr")})
-        done[key] = {"ok": j.get("status") in ("000", "013"), "rows": rows}
+        done[key] = {"ok": j.get("status") in ("000", "013"), "rows": rows, "at": C.ymd(C.now_kst().date())[:4]}
 
 
 def mezz_terms(store: dict) -> None:

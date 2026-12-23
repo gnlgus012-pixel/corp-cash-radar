@@ -461,12 +461,47 @@ BORROW_NM_EX = ("할인", "상환", "전환권", "이자", "미지급", "발행�
 BORROW_ALT_NM = ("단기금융부채", "장기금융부채", "유동금융부채", "비유동금융부채")
 
 
+# 그래도 없으면 '금융부채/기타금융부채'(HD현대·한국전력·코오롱 등은 차입금·사채를 여기에 묶음) — 부채의 20% 이상일 때만, '확인필요' 표시와 함께
+OTHER_FIN_LIAB = re.compile(r"^(기타)?(유동|비유동|단기|장기)?(기타)?금융부채$")
+FIN_MARKERS = ("예수부채", "고객예탁금", "대출채권", "보험계약부채", "보험계약마진", "책임준비금", "투자계약부채")
+
+
 def _is_borrow(aid: str, nm: str) -> bool:
-    if any(x in nm for x in BORROW_NM_EX) or nm.startswith("기타금융"):
+    ex = BORROW_NM_EX
+    if "차입" in nm:            # '이자부차입금', '차입금및리스부채' 는 차입금이 맞음
+        ex = tuple(x for x in ex if x not in ("이자", "리스"))
+        if "차입금이자" in nm or "차입이자" in nm:
+            return False
+    if any(x in nm for x in ex) or nm.startswith("기타금융"):
         return False
     if aid and aid.startswith(("ifrs-full_", "dart_")) and BORROW_ID.search(aid) and not BORROW_ID_EX.search(aid):
         return True
     return bool(BORROW_NM.search(nm))
+
+
+def drop_subtotals(items: list[list]) -> list[list]:
+    """[이름, 금액, 표준계정 여부] — 소계('장기차입금및사채') 바로 뒤에 세부 계정이 이어지고 합이 같으면 세부를 뺀다 (두 번 더해지는 것 방지)"""
+    out, i = [], 0
+    while i < len(items):
+        out.append(items[i])
+        x, s_, cut = items[i][1], 0, 0
+        for j in range(i + 1, len(items)):
+            s_ += items[j][1]
+            one = j == i + 1 and items[i][2] and not items[j][2] and s_ == x    # 바로 뒤 한 줄이 같은 금액: 표준계정 소계 + 회사 자체 세부 계정일 때만
+            if x > 0 and (one or (j > i + 1 and abs(s_ - x) <= max(1000, x * 0.0005))):
+                cut = j - i
+                break
+        i += 1 + cut
+    return out
+
+
+def is_financial(f: dict, induty: str) -> bool:
+    """금융회사 판정: 금융업 계정(예수부채·대출채권·보험부채 등)이 있고, 업종이 금융업(64~66)이거나 그 계정이 자산의 20% 이상.
+    카카오(예수부채 11%)·KG케미칼처럼 일부 자회사에만 있는 경우는 일반 법인으로 본다."""
+    if f.get("cash_label"):
+        return True
+    share = f.get("fin_share") or 0
+    return bool(share) and (str(induty or "").startswith(("64", "65", "66")) or share >= 0.2)
 
 
 def parse_financials(rows: list[dict]) -> dict:
@@ -476,8 +511,9 @@ def parse_financials(rows: list[dict]) -> dict:
     borrow_items, alt_items = [], []
     other_fin = lease = None
     alt = None          # 금융회사: 현금및예치금
-    financial = False   # 은행·증권·보험·카드·캐피탈·금융지주 (영업상 예수·대출·보험 부채 보유)
-    fin_markers = ("예수부채", "고객예탁금", "대출채권", "보험계약부채", "보험계약마진", "책임준비금", "투자계약부채")
+    fin_sum = 0         # 금융업 계정 합계 (예수부채·대출채권·보험부채 등) — 자산 대비 비중으로 금융회사 여부 판단
+    other_fl = []       # 금융부채·기타금융부채
+    le = None           # 부채와자본총계 (자산총계 줄이 비어 있을 때 대신)
     for r in rows:
         sj = r.get("sj_div", "")
         aid = r.get("account_id", "") or ""
@@ -490,7 +526,7 @@ def parse_financials(rows: list[dict]) -> dict:
             elif alt is None and re.match(r"현금", re.sub(r"^[ⅠⅡⅢⅣIVX0-9.\-]+", "", nm)) and ("예치금" in nm or nm.endswith("현금및예금")):
                 alt = (cur, to_int(r.get("frmtrm_amount")))
             elif f["st_fin"] is None and (aid == "ifrs-full_ShorttermDepositsNotClassifiedAsCashEquivalents"
-                                          or nm in ("단기금융상품", "단기금융자산", "단기예금")):
+                                          or nm in ("단기금융상품", "단기금융자산", "단기예금", "단기금융예치금")):
                 f["st_fin"] = cur
             elif f["assets"] is None and (aid == "ifrs-full_Assets" or nm == "자산총계"):
                 f["assets"] = cur
@@ -498,18 +534,23 @@ def parse_financials(rows: list[dict]) -> dict:
                 f["liabilities"] = cur
             elif f["equity"] is None and (aid == "ifrs-full_Equity" or nm == "자본총계"):
                 f["equity"] = cur
-            elif any(k in nm for k in fin_markers):
-                financial = True
-            elif "리스부채" in nm:
+            elif aid == "ifrs-full_EquityAndLiabilities":
+                le = le or cur
+            elif any(k in nm for k in FIN_MARKERS) and "매입대출" not in nm:
+                fin_sum += abs(cur or 0)
+            elif "리스부채" in nm and "차입" not in nm:
                 lease = (lease or 0) + (cur or 0)
             elif other_fin is None and "기타" in nm and "금융자산" in nm and "비유동" not in nm and "장기" not in nm:
                 other_fin = cur          # 단기금융상품을 묶어 적는 회사(POSCO홀딩스 등) — 대여금·파생 섞여 합산하지 않고 표시만
             elif _is_borrow(aid, nm):
                 if cur is not None:
-                    borrow_items.append([r.get("account_nm", "").strip(), cur])
+                    borrow_items.append([r.get("account_nm", "").strip(), cur, aid.startswith(("ifrs-full_", "dart_"))])
             elif nm in BORROW_ALT_NM:
                 if cur is not None:
                     alt_items.append([r.get("account_nm", "").strip(), cur])
+            elif OTHER_FIN_LIAB.match(nm):
+                if cur:
+                    other_fl.append([r.get("account_nm", "").strip(), cur])
         elif sj == "CF":
             if f["ocf"] is None and (aid == "ifrs-full_CashFlowsFromUsedInOperatingActivities"
                                      or ("영업활동" in nm and "현금흐름" in nm)):
@@ -517,9 +558,22 @@ def parse_financials(rows: list[dict]) -> dict:
         elif sj in ("IS", "CIS"):
             if f["revenue"] is None and (aid == "ifrs-full_Revenue" or nm in ("매출액", "수익(매출액)", "영업수익")):
                 f["revenue"] = to_int(r.get("thstrm_add_amount")) or cur
-    if not borrow_items and alt_items:
-        borrow_items = alt_items
-        f["borrow_alt"] = True
+    if f["assets"] is None and le:
+        f["assets"] = le
+    if not f["liabilities"] and f["assets"] and f["equity"]:
+        f["liabilities"] = f["assets"] - f["equity"]
+    borrow_items = drop_subtotals(borrow_items)
+    li = f["liabilities"] or 0
+    if li and sum(x[1] for x in borrow_items) > li * 1.01 and any(x[2] for x in borrow_items):
+        borrow_items = [x for x in borrow_items if x[2]]     # 그래도 부채총계보다 크면 표준계정 줄만
+    borrow_items = [x[:2] for x in borrow_items]
+    if not any(v for _, v in borrow_items):
+        if alt_items:
+            borrow_items = alt_items
+            f["borrow_alt"] = True
+        elif li and sum(v for _, v in other_fl) >= li * 0.2:
+            borrow_items = other_fl
+            f["borrow_alt"] = True
     f["borrowings"] = sum(v for _, v in borrow_items)
     f["borrow_items"] = borrow_items
     if other_fin:
@@ -532,16 +586,16 @@ def parse_financials(rows: list[dict]) -> dict:
     if f["cash"] is None and alt:
         f["cash"], f["cash_prev"] = alt
         f["cash_label"] = "현금및예치금"
-        financial = True
-    if financial:
-        f["financial"] = True
+    if fin_sum and f["assets"]:
+        f["fin_share"] = round(fin_sum / f["assets"], 4)
     if rows and rows[0].get("rcept_no"):
         f["rcept_no"] = rows[0]["rcept_no"]
     f["v"] = FIN_VER
     return f
 
 
-FIN_VER = "fin8"  # 2026-12-07 차입금 계정 확대(유동성장기부채·조선사 금융부채)·별도 기준 순현금 추가 → 전체 재수집
+FIN_VER = "fin9"  # 2026-12-23 금융업 판정(비중 기준)·차입금 0 오인식(HD현대·한국전력 등)·소계 중복 수정
+FIN_VER_OK = ("fin8",)   # 위 수정과 무관한 법인은 예전 결과를 그대로 써도 됨 (전체 재수집 안 함)
 FIN_INDUSTRY = ("641", "649", "651", "652", "653", "661", "662")  # 은행·여신·보험·증권 등 (지주회사 64992는 계정으로 판별)
 
 
@@ -582,46 +636,102 @@ def fetch_latest_fin(corp_code: str) -> dict | None:
     return None
 
 
+PERIOD_ORD = {"1분기": 1, "반기": 2, "3분기": 3, "사업보고서": 4}
+
+
+def period_ord(label: str | None) -> int:
+    """'2026 3분기' → 20263 (보고서 신구 비교용)"""
+    m = re.match(r"(\d{4})\s+(\S+)", label or "")
+    return int(m[1]) * 10 + PERIOD_ORD.get(m[2], 0) if m else 0
+
+
+def due_period(today: date) -> int:
+    """제출 기한이 지나 모든 12월 결산 상장사가 냈어야 하는 가장 최근 보고서 (분기·반기 45일, 사업보고서 90일 + 여유 5일)"""
+    y = today.year
+    due = [(y, 3, date(y, 11, 19)), (y, 2, date(y, 8, 19)), (y, 1, date(y, 5, 20)), (y - 1, 4, date(y, 4, 5)), (y - 1, 3, date(y - 1, 11, 19))]
+    return next(yy * 10 + n for yy, n, d in due if today >= d)
+
+
+def scan_periodic(cache: dict, today: date) -> dict:
+    """정기보고서(분기·반기·사업, 정정 포함) 접수 목록 → 법인별 최신 접수번호. 새로 낸 법인만 재무를 다시 받기 위함."""
+    sc = cache.setdefault("_filed", {"to": None, "rn": {}})
+    bgn = parse_ymd(sc["to"]) - timedelta(days=3) if sc.get("to") else today - timedelta(days=50)
+    page = 1
+    while True:
+        j = dart_get("list.json", bgn_de=ymd(bgn), end_de=ymd(today), pblntf_ty="A", last_reprt_at="Y",
+                     page_no=page, page_count=100)
+        for r in j.get("list") or []:
+            if re.search(r"분기보고서|반기보고서|사업보고서", r.get("report_nm", "")) and r["rcept_no"] > sc["rn"].get(r["corp_code"], ""):
+                sc["rn"][r["corp_code"]] = r["rcept_no"]
+        if page >= int(j.get("total_page") or 1):
+            break
+        page += 1
+    sc["to"] = ymd(today)
+    return sc["rn"]
+
+
 def update_financials(universe: dict, infos: dict | None = None) -> dict:
+    """재무 갱신 대상: ① 재무가 없는 법인 ② 새 정기보고서(정정 포함)를 낸 법인 ③ 계산 규칙이 바뀐 법인 ④ 오래된 것(법인마다 60~90일로 분산).
+    예전에는 14일마다 전 법인을 한꺼번에 다시 받아, 그 며칠 동안 신규 공시 원문을 읽을 시간이 없었다 (2026-12-21~23 금액 누락)."""
     cache_path = CACHE_DIR / "financials.json"
     cache = load_json(cache_path, {})
-    ttl = CFG["financials"]["refresh_days"]
+    ttl, spread = CFG["financials"]["refresh_days"], CFG["financials"].get("refresh_spread_days", 30)
     cap = CFG["financials"]["max_companies_per_run"]
-    order = sorted(universe.values(), key=lambda c: not c["watch"])  # 관심법인 먼저
-    fetched = skipped = 0
     now = now_kst()
-    # 새 분기보고서 시즌: 가장 최근 보고서(예: 3분기)가 아직 아닌 법인은 14일을 기다리지 않고 3일마다 다시 확인
-    cands = report_candidates(now.date())
-    newest = f"{cands[0][0]} {REPORT_LABEL[cands[0][1]]}" if cands else None
-    behind = 0
+    fetched = 0
+    due = due_period(now.date())
+    todo = []
     try:
-        for c in order:
-            cc = c["corp_code"]
-            hit = cache.get(cc)
-            ind = ((infos or {}).get(cc) or {}).get("induty_code", "")
-            stale_parse = bool(hit and hit.get("fin") and hit["fin"].get("v") != FIN_VER)
-            age = (now - datetime.fromisoformat(hit["fetched_at"])).days if hit else 999
-            old_period = bool(newest and hit and (hit.get("fin") or {}).get("period") != newest and age >= 3)
-            if old_period:
-                behind += 1
-            if hit and not stale_parse and not old_period and age < ttl:
-                continue
-            if fetched >= cap:
-                skipped += 1
-                continue
-            cache[cc] = {"fetched_at": now.isoformat(), "fin": fetch_latest_fin(cc)}
+        filed = scan_periodic(cache, now.date())
+    except (OutOfTime, DartError) as e:
+        warn(f"정기보고서 목록 조회 중단: {e or '시간 제한'}")
+        filed = (cache.get("_filed") or {}).get("rn", {})
+    for c in universe.values():
+        cc = c["corp_code"]
+        hit = cache.get(cc)
+        f = (hit or {}).get("fin")
+        age = (now - datetime.fromisoformat(hit["fetched_at"])).days if hit else 999
+        rn = filed.get(cc, "")
+        if not hit or (not f and age >= 7):
+            pri = 0
+        elif f and rn > (f.get("rcept_no") or "") and (hit.get("tried") != rn or (hit.get("tries", 0) < 6 and age >= 1)):
+            pri = 1                      # 새 보고서 — 재무 API 반영이 하루이틀 늦을 수 있어 최대 6번까지 하루 간격 재시도
+        elif f and f.get("v") != FIN_VER and hit.get("rule_try") != FIN_VER and (f.get("v") not in FIN_VER_OK or f.get("financial") or not f.get("borrowings")
+                                              or f["borrowings"] > (f.get("liabilities") or 0)):
+            pri = 2                      # 규칙이 바뀐 영향을 받는 법인만
+        elif f and period_ord(f.get("period")) < due and age >= 7:
+            pri = 3
+        elif age >= ttl + int(cc) % max(1, spread):
+            pri = 4
+        else:
+            continue
+        todo.append((not c["watch"], pri, cc))
+    todo.sort()
+    kinds = Counter(p for _, p, _ in todo)
+    try:
+        for _, pri, cc in todo[:cap]:
+            if TIME_BUDGET_SEC and time.monotonic() - _START > TIME_BUDGET_SEC * 0.8:
+                raise OutOfTime          # 뉴스·금리·저장 시간은 남겨 둔다
+            hit = cache.get(cc) or {}
+            fin = fetch_latest_fin(cc)
+            if fin:
+                fin["financial"] = is_financial(fin, ((infos or {}).get(cc) or {}).get("induty_code", "")) or cc in CFG["financials"].get("force_financial", {})
+            old = hit.get("fin")
+            if old and (not fin or period_ord(fin.get("period")) < period_ord(old.get("period"))):
+                fin = old                # 일시적으로 조회가 안 될 때 이미 받은 재무를 지우지 않음
+            rn = filed.get(cc, "")
+            cache[cc] = {"fetched_at": now.isoformat(), "fin": fin, "tried": rn, "rule_try": FIN_VER,
+                         "tries": (hit.get("tries", 0) + 1) if hit.get("tried") == rn else 1}
             fetched += 1
             if fetched % 50 == 0:
                 log(f"재무 수집 {fetched}개사…")
                 save_json(cache_path, cache)
     except OutOfTime:
-        warn("시간 제한으로 재무 수집을 중간에 멈췄습니다 — 다음 실행에서 이어서 수집합니다.")
+        log(f"재무 {len(todo) - fetched}개사는 다음 실행에서 이어서 (이미 받은 재무로 표시)")
     except DartError as e:
         warn(f"재무 수집 중단: {e}")
     save_json(cache_path, cache)
-    if skipped:
-        warn(f"재무 미수집 {skipped}개사 — 다음 실행에서 이어서 수집합니다.")
-    log(f"재무 신규 수집 {fetched}개사 (최신 보고서 {newest} 아님 → 재확인 대상 {behind}개사)")
+    log(f"재무 갱신 {fetched}/{len(todo)}개사 (없음 {kinds[0]} · 새 보고서 {kinds[1]} · 규칙 변경 {kinds[2]} · 기한 지난 보고서 {kinds[3]} · 정기 {kinds[4]})")
     return {cc: (cache.get(cc) or {}).get("fin") for cc in universe}
 
 
@@ -1016,22 +1126,7 @@ def update_details(events: list[dict]) -> dict:
     if merged_n:
         log(f"연속 신고서 묶음으로 금액 보완 {merged_n}건")
 
-    # 같은 건의 일정 변경 정정(같은 회사·유형·금액): 최신 공시만 대표, 이전 공시는 superseded 표시
-    latest: dict[tuple, str] = {}
-    for e in events:
-        d = cache.get(e["rcept_no"])
-        if not d or "err" in d or not d.get("amount") or not specs.get(e["category"]):
-            continue
-        k = (e["corp_code"], e["category"], d["amount"])
-        if e["rcept_no"] > latest.get(k, ""):
-            latest[k] = e["rcept_no"]
-    for e in events:
-        d = cache.get(e["rcept_no"])
-        if d and "err" not in d and d.get("amount") and specs.get(e["category"]):
-            sup = latest[(e["corp_code"], e["category"], d["amount"])]
-            d["superseded_by"] = sup if sup != e["rcept_no"] else None
-            if d["superseded_by"]:
-                d["dup"] = True
+    # 정정·확정 공시 묶기는 모든 금액·납입일을 받은 뒤 dedupe.py 에서 한꺼번에
 
     # 카테고리별 추출 성공률 (검증용)
     hit: dict[str, dict] = {}
@@ -1141,7 +1236,7 @@ def update_company_info(universe: dict) -> dict:
     try:
         for cc in sorted(universe, key=lambda k: not universe[k]["watch"]):
             hit = cache.get(cc)
-            if hit and (now - datetime.fromisoformat(hit["fetched_at"])).days < ttl:
+            if hit and (now - datetime.fromisoformat(hit["fetched_at"])).days < ttl + int(cc) % 30:   # 만료일 분산
                 continue
             if fetched >= cap:
                 pending += 1
@@ -1235,16 +1330,19 @@ def data_flags(f: dict, m: dict | None, ref_assets: int | None) -> list[dict]:
                    "msg": f"차입금·사채({eok(b)})가 부채총계({eok(li)})보다 큼 — 계정 중복 합산 가능, 순현금 과소"})
     if f.get("borrow_alt"):
         fl.append({"code": "borrow_alt", "level": "warn",
-                   "msg": "차입금 계정 대신 '단기·장기금융부채'를 차입금으로 사용 (조선사 등 표기) — 차입 외 금융부채가 섞였을 수 있음"})
+                   "msg": "차입금 계정이 따로 없어 '금융부채' 계정을 차입금으로 사용 — 차입 외 금융부채가 섞였을 수 있음"})
     if b == 0 and li / a >= 0.5:
         fl.append({"code": "borrow_zero", "level": "warn",
                    "msg": f"부채비율이 높은데(부채/자산 {li / a:.0%}) 차입금 0 — 계정명 미인식 가능, 순현금 과대"})
+    if not f.get("financial") and (f.get("fin_share") or 0) >= 0.03:
+        fl.append({"code": "fin_sub", "level": "warn",
+                   "msg": f"금융 자회사 계정 포함(예수부채·대출채권 등이 자산의 {f['fin_share']:.0%}) — 연결 현금에 고객 자금이 섞였을 수 있어 별도 기준도 확인"})
     if li > a:
         fl.append({"code": "impaired", "level": "warn", "msg": "부채총계가 자산총계보다 큼 (자본잠식)"})
     if m and (m.get("cash_growth") or 0) > 5:
         fl.append({"code": "cash_jump", "level": "warn",
                    "msg": f"현금성자산 전기말 대비 {m['cash_growth'] + 1:,.0f}배 — 증자·매각 등 일회성 여부 확인"})
-    if not f.get("period", "").startswith(str(now_kst().year)):
+    if period_ord(f.get("period")) < due_period(now_kst().date()):
         fl.append({"code": "old", "level": "warn", "msg": f"재무 기준이 최신 아님 ({f.get('period')})"})
     return fl
 
@@ -1563,7 +1661,7 @@ def enrich_bond_dates(events: list[dict]) -> None:
             if e.get("category") != "회사채 발행" or e.get("detail"):
                 continue
             rn = e["rcept_no"]
-            if rn not in cache or "exact" not in cache[rn] and BOND_DIAG["retry"] < 400:
+            if (rn not in cache or cache[rn].get("v") != 2) and BOND_DIAG["retry"] < 400:
                 BOND_DIAG["retry"] += 1
                 j = dart_get("bdRs.json", corp_code=e["corp_code"], bgn_de=e["date"], end_de=e["date"])
                 if j.get("status") == "013":  # 정정·발행조건확정은 최초 증권신고서 접수일로 조회됨 → 30일 전부터
@@ -1578,16 +1676,26 @@ def enrich_bond_dates(events: list[dict]) -> None:
                 rows = [d for d in _walk_dicts(j) if any(k in d for k in ("pymd", "sbd", "slta"))]
                 # 같은 접수번호 → 없으면 우리 공시 직전에 접수된 최초 신고서 (회차가 여럿이면 가장 가까운 것)
                 prev = sorted((d for d in rows if str(d.get("rcept_no", "")) <= rn), key=lambda d: str(d.get("rcept_no", "")))
-                pick = [d for d in rows if d.get("rcept_no") == rn] or ([prev[-1]] if prev else rows[:1])
+                pick = [d for d in rows if d.get("rcept_no") == rn] or ([d for d in prev if d.get("rcept_no") == prev[-1].get("rcept_no")] if prev else rows[:1])
                 info = {}
                 exact = any(d.get("rcept_no") == rn for d in pick)
                 for d in pick:
                     for k in ("pymd", "sbd", "slta", "rpd", "bdnmn"):
                         if d.get(k) and k not in info:
                             info[k] = d[k]
-                info["exact"] = exact
+                # 한 신고서에 여러 회차(3년물·5년물 등)가 함께 있으면 모집총액을 모두 더한다 (예전엔 첫 회차만 잡혔음)
+                tr = {}
+                for d in pick:
+                    if to_int(d.get("slta")):
+                        tr[(d.get("rcept_no"), str(d.get("tm") or ""), d.get("rpd") or "")] = to_int(d["slta"])
+                src = max((k[0] or "" for k in tr), default="")
+                tr = {k: v for k, v in tr.items() if (k[0] or "") == src}
+                if tr:
+                    info["slta"] = sum(tr.values())
+                    info["tranches"] = [[k[1], v] for k, v in tr.items()]
+                info.update(exact=exact, v=2)
                 cache[rn] = info
-            info = cache[rn]
+            info = cache.get(rn) or {}
             pay = parse_date(info.get("pymd", "")) or (info.get("pymd") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", info.get("pymd", "")) else None)
             if not pay and re.fullmatch(r"\d{8}", info.get("pymd", "")):
                 pay = f"{info['pymd'][:4]}-{info['pymd'][4:6]}-{info['pymd'][6:]}"
@@ -1597,6 +1705,8 @@ def enrich_bond_dates(events: list[dict]) -> None:
             got += 1
             e["detail"] = {"amount": to_int(info.get("slta")),
                            "amount_label": "발행" if info.get("exact") else "모집(최초 신고 기준, 증액 전일 수 있음)", "dates": [["납입일", pay]], "texts": []}
+            if len(info.get("tranches") or []) > 1:
+                e["detail"]["texts"].append(["회차별", " · ".join(f"{t}회 {eok(v)}" for t, v in info["tranches"][:6])])
             if info.get("rpd"):
                 rp = parse_date(info["rpd"])
                 if rp:
@@ -1774,8 +1884,7 @@ def main() -> int:
     universe = build_universe(events, corp_map, watch)
     log(f"분석 대상 {len(universe):,}개사 (관심법인 {len(watch)}개)")
 
-    infos = update_company_info(universe)
-    fins = update_financials(universe, infos)
+    # 매일 바뀌는 것(신규 공시 원문·납입일)을 먼저, 천천히 바뀌는 것(기업개황·재무)은 남는 시간에
     contacts = update_details(events) if CFG.get("details", {}).get("enabled") else {}
     enrich_bond_dates(events)
     enrich_ipo(events)
@@ -1786,6 +1895,14 @@ def main() -> int:
             det.setdefault("texts", []).append(["증자방식", "일반공모(증권신고서)"])
             if det.get("amount_label", "").startswith("공모"):
                 det["amount_label"] = det["amount_label"].replace("공모", "조달", 1)
+    from dedupe import mark_duplicates
+    log(f"같은 거래 정리: {mark_duplicates(events)}")
+    missing = [e for e in events if not e.get("detail") and e["date"] >= ymd(now_kst().date() - timedelta(days=7))]
+    STATS["detail_missing_7d"] = len(missing)
+    if len(missing) >= 15:
+        warn(f"최근 7일 공시 {len(missing)}건의 금액·일정을 아직 읽지 못함 — 다음 실행에서 이어서")
+    infos = update_company_info(universe)
+    fins = update_financials(universe, infos)
     save_json(ROOT / "reports" / "dates_status.json", {"generated_at": now_kst().isoformat(timespec="minutes"),
                                                       "by_category": dates_status(events), "bond_diag": BOND_DIAG,
                                                       "ipo_diag": IPO_DIAG})
@@ -1829,6 +1946,7 @@ def main() -> int:
         "detail_hits": STATS.get("detail_hits", {}),
         "detail_errors": STATS.get("detail_errors", {}),
         "contacts": STATS.get("contacts", 0),
+        "detail_missing_7d": STATS.get("detail_missing_7d", 0),
     }
     save_json(OUT_PATH, out)
     summary = (f"공시 {coverage}일·{len(events):,}건 / 법인 {len(companies):,}개(재무 {out['meta']['stats']['fin_ok']}) / "

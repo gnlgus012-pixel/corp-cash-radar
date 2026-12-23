@@ -3,9 +3,9 @@
 주간 메일 알림(매주 월요일 08시, weekly_alert.yml) — 갱신이 끝난 data.json(암호화 전)에서 '전국 큰 건'만 골라 메일로 보낸다.
 
   1) 2주 안에 자금 들어오는 법인   유입 100억 이상, 원문 납입일이 오늘~14일 뒤 (새로 나온 공시는 NEW)
-  2) 새로 나온 큰 공시            유입 100억 이상, 최근 4일 안 공시 중 1)에 없는 것 (한 번만)
+  2) 이번 주 주목할 공시          유입 100억 이상, 최근 7일 안 공시 중 1)에 없는 법인
   3) 2주 안에 락업 해제            법인별 해제 평가액 합계 100억 이상 (상장 주관사 함께)
-  4) 30일 안에 주식담보 만기        대주주(개인) 계약 중 담보권자가 한국투자증권이거나 저축은행·캐피탈인 것
+  4) 2주 안에 주식담보 만기        대주주(개인) 계약, 담보주식금액 30억 이상 (증권·은행·저축은행·캐피탈, 한투 포함)
   각 거래에 대표주관·인수 증권사 / 메자닌·제3자배정 대상자 / 자사주 위탁 증권사를 붙인다 (deal_party.py)
 
 필요한 GitHub Secrets (없으면 조용히 건너뜀)
@@ -31,7 +31,6 @@ import collect as C  # noqa: E402
 import deal_party as P  # noqa: E402
 
 SITE = "https://gnlgus012-pixel.github.io/corp-cash-radar/"
-SENT_PATH = C.CACHE_DIR / "alert_sent.json"
 BIG = 100 * 10**8
 PAY_DAYS, LOCK_DAYS, PLEDGE_DAYS, NEW_DAYS = 14, 14, 14, 7
 PLEDGE_MIN = 30 * 10**8
@@ -82,15 +81,25 @@ def pay_of(e: dict) -> str | None:
     return dict(det(e).get("dates") or []).get("납입일")
 
 
+def loan_sum(rows: list[dict]) -> int:
+    """같은 사람·담보권자·만기의 대출 합계. 대출 한 건에 담보를 여러 번 나눠 맡기면 같은 금액이 줄마다 반복 기재되므로
+    체결일이 같고 금액도 같은 줄은 한 번만 더한다."""
+    seen = {}
+    for i in rows:
+        v = C.to_int(i.get("loan")) or 0
+        if v:
+            seen[(v, i.get("signed"))] = v
+    return sum(seen.values())
+
+
 def item(corp, cat, amount, when, dd, parties, url, badges=(), note="", day=""):
     return {"corp": corp, "cat": cat, "amt": amount, "when": when, "dd": dd, "parties": parties,
             "url": url, "badges": list(badges), "note": note, "day": day}
 
 
-def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]:
+def build(data: dict, today: date, party: dict) -> list:
     td = today.isoformat()
     since = C.ymd(today - timedelta(days=NEW_DAYS))
-    new_keys = {}
     ev = [e for e in data.get("events") or [] if e.get("type") == "유입" and not det(e).get("old") and not det(e).get("dup")]
     big = [e for e in ev if amt(e) >= BIG]
 
@@ -139,7 +148,8 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
                         ps.append((lb, v))
             tot = sum(amt(e) for e in es)
             rows.append(item(cn, " + ".join(cats) + (f" ({len(es)}건)" if len(es) > 1 else ""), eok(tot), when_fn(es), dd_fn(es),
-                             ps[:3], dart(es[0]["rcept_no"]), extra_badges(es) + kis_badge(ps), day=day_fn(es)) | {"_amt": tot})
+                             ps[:3], dart(es[0]["rcept_no"]), extra_badges(es) + kis_badge(ps), day=day_fn(es))
+                        | {"_amt": tot, "_ev": es})
         return rows
 
     # 1) 2주 안 납입
@@ -196,10 +206,12 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
         kis = lender.startswith(KIS)
         if not (kis or i.get("lender_kind") in ("증권", "은행", "저축은행", "캐피탈·여신")):
             continue
-        g = grp.setdefault((i["end"], i["corp_name"], i.get("person") or "", lender), {"val": 0, "loan": 0, "n": 0, "kis": kis, "rn": i.get("rcept_no")})
+        g = grp.setdefault((i["end"], i["corp_name"], i.get("person") or "", lender), {"val": 0, "rows": [], "n": 0, "kis": kis, "rn": i.get("rcept_no")})
         g["val"] += i.get("value") or 0
-        g["loan"] += C.to_int(i.get("loan")) or 0
+        g["rows"].append(i)
         g["n"] += 1
+    for g in grp.values():
+        g["loan"] = loan_sum(g["rows"])
     pl_rows = []
     for (end, cn, person, lender), g in sorted(grp.items(), key=lambda x: (x[0][0], -x[1]["val"])):
         if g["val"] < PLEDGE_MIN:
@@ -224,12 +236,25 @@ def build(data: dict, sent: dict, today: date, party: dict) -> tuple[list, dict]
         ("lock", "2주 안에 락업 해제", f"법인별 해제 평가액 합계 100억 이상 · 최근 종가 기준 · {tail}", *top(lock_rows)),
         ("pledge", "2주 안에 주식담보 만기", f"대주주 개인 · 타사 담보(대환 후보) 중심 + 한투 담보 · 담보주식금액 30억 이상(최근 종가 기준) · {tail}", *top(pl_rows)),
     ]
-    return secs, new_keys
+    return secs
 
 
-def render(secs: list, today: date) -> tuple[str, str]:
+def freshness(data: dict, today: date) -> tuple[str, str]:
+    """(기준 시각 문구, 경고 문구) — 갱신이 밀렸거나 금액을 못 읽은 공시가 많으면 메일에 그대로 적는다"""
+    m = data.get("meta") or {}
+    g = str(m.get("generated_at") or "")
+    base = f"{int(g[5:7])}/{int(g[8:10])} {g[11:16]} 갱신 데이터 기준" if len(g) >= 16 else "갱신 시각 미상"
+    w = []
+    if g[:10] != today.isoformat():
+        w.append("오늘 아침 갱신이 아직 반영되지 않은 데이터입니다")
+    miss = (m.get("stats") or {}).get("detail_missing_7d") or 0
+    if miss >= 15:
+        w.append(f"최근 7일 공시 {miss}건은 금액을 아직 읽지 못해 빠져 있을 수 있습니다")
+    return base, " · ".join(w)
+
+
+def render(secs: list, today: date, base: str = "", warn: str = "") -> tuple[str, str]:
     e = html.escape
-    n = sum(len(r) for _, _, _, r, _ in secs)
     subj = f"[법인WM AI 레이더] 주간 섭외 브리핑 ({today.month}/{today.day})"
     font = "font-family:'Apple SD Gothic Neo','Malgun Gothic','맑은 고딕',sans-serif"
     out = [f'<div style="background:{BG};padding:24px 0;{font}"><table role="presentation" align="center" cellpadding="0" cellspacing="0" '
@@ -238,7 +263,8 @@ def render(secs: list, today: date) -> tuple[str, str]:
     out.append(f'<tr><td style="background:{INK};border-radius:14px 14px 0 0;padding:22px 26px">'
                f'<div style="color:#9fb0cc;font-size:12px;letter-spacing:.5px">법인WM AI 레이더 · 매주 월요일</div>'
                f'<div style="color:#fff;font-size:22px;font-weight:700;margin-top:4px">주간 섭외 브리핑 · {today.month}/{today.day}({WD[today.weekday()]})</div>'
-               f'<div style="color:#9fb0cc;font-size:12.5px;margin-top:6px">전국 · 오늘 아침 갱신 데이터 기준 · 앞으로 2주 일정과 지난 1주 새 공시</div></td></tr>')
+               f'<div style="color:#9fb0cc;font-size:12.5px;margin-top:6px">전국 · {e(base)} · 앞으로 2주 일정과 지난 1주 새 공시</div>'
+               + (f'<div style="color:#ffd8a8;font-size:12.5px;margin-top:6px">주의: {e(warn)}</div>' if warn else "") + '</td></tr>')
     # 요약 칩
     chips = "".join(
         f'<td style="width:25%;padding:12px 6px;text-align:center;border-right:1px solid {LINE}">'
@@ -319,26 +345,18 @@ def main() -> int:
         return 0
     data = json.loads(C.OUT_PATH.read_text(encoding="utf-8"))
     today = C.now_kst().date()
-    sent = C.load_json(SENT_PATH, {})
-    cut = (today - timedelta(days=60)).isoformat()
-    sent = {k: v for k, v in sent.items() if v >= cut}
-
-    # 거래 증권사·대상자: 메일에 들어갈 후보만 조회 (접수번호별 캐시)
+    # 거래 증권사·대상자: 실제로 메일에 실릴 거래만 조회 (접수번호별 캐시)
     party = C.load_json(P.STORE_PATH, {})
+    secs = build(data, today, party)
     if C.DART_KEY:
-        td, end = today.isoformat(), (today + timedelta(days=PAY_DAYS)).isoformat()
-        since = C.ymd(today - timedelta(days=NEW_DAYS))
-        cand = [e for e in data.get("events") or [] if e.get("type") == "유입" and not det(e).get("old")
-                and amt(e) >= BIG and (e["date"] >= since or td <= (pay_of(e) or "") <= end)]
+        shown = [e for _, _, _, rows, _ in secs for r in rows for e in r.get("_ev") or []]
         try:
-            n = P.lookup(cand, party)
-            C.log(f"거래 증권사 조회 {n}건")
+            C.log(f"거래 증권사 조회 {P.lookup(shown, party)}건")
         except (C.OutOfTime, C.DartError) as ex:
             C.warn(f"거래 증권사 조회 중단 ({ex.__class__.__name__})")
         C.save_json(P.STORE_PATH, party)
-
-    secs, new_keys = build(data, sent, today, party)
-    subj, body = render(secs, today)
+        secs = build(data, today, party)
+    subj, body = render(secs, today, *freshness(data, today))
     counts = [f"{len(r)}/{t}" for _, _, _, r, t in secs]
     if dry:
         Path(dry).write_text(body, encoding="utf-8")
@@ -353,9 +371,7 @@ def main() -> int:
             s.sendmail(user, [x.strip() for x in to.split(",") if x.strip()], msg.as_string())
     except Exception as ex:  # noqa: BLE001
         C.warn(f"메일 발송 실패 ({ex.__class__.__name__}) — 앱 비밀번호·주소를 확인하세요")
-        return 0
-    sent.update(new_keys)
-    C.save_json(SENT_PATH, sent)
+        return 1   # 실패로 끝내야 GitHub 실패 알림이 가고, 뒤따르는 예약 실행이 다시 시도한다
     C.log(f"메일 알림 발송 · 섹션별 건수 {counts}")   # 이름 없이 건수만
     return 0
 

@@ -59,7 +59,7 @@ CORP_WORDS = ("(주)", "㈜", "주식회사", "조합", "투자", "펀드", "재
               "외 ", "외1", "외2", "외3", "외4", "외5", "회사", "그룹", "협회", "학교", "농협", "보험", "글로벌", "인베스트")
 
 
-SURNAMES = set("김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구민나진지엄채원천방공현함변염여추도소석선설마길연위표명기반라왕금옥육인맹제모탁국어은편용예경봉사부가복태목형피두감음빈동온호범좌팽승간상시갈단견당화창궉계탄묵근미요")
+SURNAMES = set("담김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구민나진지엄채원천방공현함변염여추도소석선설마길연위표명기반라왕금옥육인맹제모탁국어은편용예경봉사부가복태목형피두감음빈동온호범좌팽승간상시갈단견당화창궉계탄묵근미요")
 COMPOUND = ("남궁", "황보", "제갈", "선우", "독고", "사공", "서문", "동방", "어금")
 ORG_SUFFIX = ("생명", "물산", "화재", "전자", "자동차", "건설", "은행", "금융", "증권", "공단", "재단", "정부", "공사", "산업", "제약",
               "화학", "지주", "기업", "상사", "통신", "에너지", "개발", "카드", "해운", "항공", "철강", "제철", "중공업", "전기", "엔지니어링",
@@ -84,6 +84,24 @@ def corp_names() -> set:
         _CORP_NAMES = {re.sub(r"\s+|\(주\)|㈜|주식회사", "", v.get("name", "")) for v in m.values()}
         _CORP_NAMES.discard("")
     return _CORP_NAMES
+
+
+def drop_superseded(items: list[dict]) -> list[dict]:
+    """같은 사람·같은 거래를 정정·재보고한 공시는 최신 것만 (경영권 양도 일정 변경, 담보 만기 연장, 증여 계획 → 실행 등)"""
+    def key(i):
+        base = (i["corp_code"], i.get("person"), i["cat"], i.get("shares"))
+        if not i.get("shares"):
+            return (i["id"],)
+        if i["cat"] == "경영권 양도":
+            return base                                   # 계약 1건 — 대금 지급일이 바뀌어도 같은 거래
+        if i["cat"] == "주식담보":
+            return base + (i.get("how"),)
+        return base + (i.get("event_date"),)
+    newest: dict = {}
+    for i in items:
+        k = key(i)
+        newest[k] = max(newest.get(k, ""), str(i.get("rcept_no")))
+    return [i for i in items if str(i.get("rcept_no")) == newest[key(i)]]   # 한 보고서 안의 같은 수량 매매는 별개 거래로 둠
 
 
 def is_person(name: str) -> bool:
@@ -733,6 +751,7 @@ def main() -> int:
         items += dividend_items(data, today)
     except C.OutOfTime:
         C.warn("시간 부족으로 배당 수령 추정 일부 생략")
+    items = drop_superseded(items)
     items.sort(key=lambda x: (x["date"], x.get("amount") or 0), reverse=True)
     pend = sum(1 for d in store["docs"].values() if d.get("pv") != PARSE_VER)
     data["holders"] = {"items": items, "stats": {"docs": len(store["docs"]), "pending": pend,

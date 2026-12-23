@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - "scripts/collect.py"
+      - "scripts/dedupe.py"
       - "scripts/holders.py"
       - "scripts/calendar_build.py"
       - "config/**"
@@ -64,6 +65,11 @@ jobs:
           restore-keys: radar-cache-
 
       - run: pip install -r requirements.txt && mkdir -p cache
+
+      # 고친 계산 오류가 되살아나지 않는지 확인 (실패해도 갱신은 계속, 실행 기록에 빨간 표시)
+      - name: 계산 규칙 점검
+        continue-on-error: true
+        run: python scripts/test_rules.py
 
       - name: 데이터 수집
         env:

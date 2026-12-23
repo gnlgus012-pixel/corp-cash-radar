@@ -277,9 +277,11 @@
     "_markets_설명": "Y=유가증권, K=코스닥, N=코넥스, E=기타. 관심법인(watchlist)은 시장 무관하게 포함"
   },
   "financials": {
-    "refresh_days": 14,
+    "refresh_days": 60,
+    "refresh_spread_days": 30,
+    "force_financial": {"00152437": "케이프 — 케이프투자증권 연결"},
     "max_companies_per_run": 2500,
-    "_설명": "재무는 캐시해서 14일마다 갱신, 1회 실행당 최대 800개사 (DART 일일 한도 보호)"
+    "_설명": "새 정기보고서를 낸 법인만 바로 다시 받고, 나머지는 법인마다 60~90일로 나눠 갱신. 신규 공시 원문을 읽고 남는 시간에만 수집"
   },
   "scoring": {
     "weights": {
@@ -1162,6 +1164,6 @@
   "company_info": {
     "_설명": "DART 기업개황(대표이사·주소·전화·홈페이지). 30일마다 갱신",
     "refresh_days": 30,
-    "max_per_run": 1200
+    "max_per_run": 200
   }
 }
