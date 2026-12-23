@@ -1,0 +1,20 @@
+name: 점검용 재무 계정 조회 (일회성)
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt && mkdir -p cache
+      - env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+        run: |
+          python scripts/seal.py open docs/data/data.enc docs/data/data.json
+          python scripts/adhoc/audit5.py
