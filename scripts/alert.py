@@ -20,6 +20,7 @@ import html
 import json
 import os
 import smtplib
+import time
 import sys
 from datetime import date, timedelta
 from email.mime.multipart import MIMEMultipart
@@ -331,6 +332,9 @@ def render(secs: list, today: date, base: str = "", warn: str = "") -> tuple[str
     return subj, "".join(out)
 
 
+SEND_TRIES = 4
+
+
 def main() -> int:
     user, pw, to = (os.environ.get(k, "").strip() for k in ("ALERT_SMTP_USER", "ALERT_SMTP_PASS", "ALERT_TO"))
     dry = os.environ.get("ALERT_DRY")
@@ -365,13 +369,32 @@ def main() -> int:
     msg = MIMEMultipart("alternative")
     msg["Subject"], msg["From"], msg["To"] = subj, user, to
     msg.attach(MIMEText(body, "html", "utf-8"))
-    try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
-            s.login(user, pw)
-            s.sendmail(user, [x.strip() for x in to.split(",") if x.strip()], msg.as_string())
-    except Exception as ex:  # noqa: BLE001
-        C.warn(f"메일 발송 실패 ({ex.__class__.__name__}) — 앱 비밀번호·주소를 확인하세요")
-        return 1   # 실패로 끝내야 GitHub 실패 알림이 가고, 뒤따르는 예약 실행이 다시 시도한다
+    for i in range(SEND_TRIES):
+        step = "접속"
+        try:
+            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as srv:
+                step = "로그인"
+                srv.login(user, pw)
+                step = "발송"
+                bad = srv.sendmail(user, [x.strip() for x in to.split(",") if x.strip()], msg.as_string())
+                step = "완료"
+            break
+        except Exception as ex:  # noqa: BLE001
+            if step == "완료":       # 메일은 접수됐고 연결을 닫다가 난 오류 — 다시 보내면 두 번 감
+                break
+            why = f"{step} 단계 {ex.__class__.__name__} {getattr(ex, 'smtp_code', '')}".strip()
+            # 연결 끊김·일시 오류(4xx)만 다시 시도. 비밀번호·주소 오류는 반복해도 같으므로 바로 끝냄
+            retry = isinstance(ex, (OSError, smtplib.SMTPServerDisconnected)) and not isinstance(ex, smtplib.SMTPResponseException) \
+                or 400 <= (getattr(ex, "smtp_code", 0) or 0) < 500
+            if isinstance(ex, smtplib.SMTPRecipientsRefused):
+                retry = False
+            if not retry or i == SEND_TRIES - 1:
+                C.warn(f"메일 발송 실패 ({why}, {i + 1}번 시도)" + ("" if retry else " — 앱 비밀번호·주소를 확인하세요"))
+                return 1   # 실패로 끝내야 GitHub 실패 알림이 가고, 뒤따르는 예약 실행이 다시 시도한다
+            C.log(f"메일 발송 재시도 예정 ({why}) — {60 * (i + 1)}초 뒤")
+            time.sleep(60 * (i + 1))
+    if bad:
+        C.warn(f"받는 사람 중 {len(bad)}명은 주소 오류로 못 보냄 — ALERT_TO 를 확인하세요")
     C.log(f"메일 알림 발송 · 섹션별 건수 {counts}")   # 이름 없이 건수만
     return 0
 
