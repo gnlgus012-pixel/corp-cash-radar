@@ -374,6 +374,8 @@ def main() -> int:
         try:
             with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as srv:
                 step = "로그인"
+                srv.ehlo()
+                srv.esmtp_features["auth"] = "PLAIN"   # 여러 방식을 차례로 시도하면 구글이 연결을 끊어 '비밀번호 불일치'가 '연결 끊김'으로 보임
                 srv.login(user, pw)
                 step = "발송"
                 bad = srv.sendmail(user, [x.strip() for x in to.split(",") if x.strip()], msg.as_string())
